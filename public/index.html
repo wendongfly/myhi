@@ -942,8 +942,8 @@
     <div id="note-image-status" style="font-size:0.7rem;color:var(--muted,var(--muted));margin-top:0.25rem"></div>
   </div>
   <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.8rem;color:var(--text,var(--text));margin:0.3rem 0 0.7rem;cursor:pointer">
-    <input type="checkbox" id="note-autosend" style="width:1.05rem;height:1.05rem">
-    自动接力：那个任务一干完就自动发出（默认关）
+    <input type="checkbox" id="note-autosend" checked style="width:1.05rem;height:1.05rem">
+    自动发送：那个任务空闲时立刻发出，正在干活就等它干完再发（不想自动就取消勾选）
   </label>
   <button onclick="saveNote()" style="width:100%;background:#d29922;color:#1a1a1a;border:none;border-radius:10px;padding:0.75rem;font-size:0.9rem;font-weight:700;cursor:pointer">存进草稿箱</button>
   <button onclick="closeNoteSheet()" style="width:100%;background:var(--bg,var(--bg));color:var(--muted,var(--muted));border:1px solid var(--border,var(--border));border-radius:10px;padding:0.65rem;font-size:0.85rem;cursor:pointer;margin-top:0.5rem">取消</button>
@@ -2140,7 +2140,7 @@
       `<option value="${esc(s.id)}">${esc(s.title)} · ${esc(projectName(s.cwd))}${s.mode === 'agent' ? '' : '（终端）'}</option>`
     ).join('');
     document.getElementById('note-text').value = '';
-    document.getElementById('note-autosend').checked = false;
+    document.getElementById('note-autosend').checked = true;   // 默认自动发送
     document.getElementById('note-image').value = '';
     document.getElementById('note-image-status').textContent = '';
     _notePendingImage = null;

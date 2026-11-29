@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { homedir, platform } from 'os';
+import { cwdProblem } from './cwd-check.js';
 import { join } from 'path';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, copyFileSync, rmSync } from 'fs';
 import { randomUUID } from 'crypto';
@@ -122,18 +123,21 @@ class Session extends EventEmitter {
       }
     }
 
+    // 任务目录进不去（如以前 root 安装时建在 /root 下，现在服务是普通用户）：改在主目录打开 shell，
+    // 并在终端里说明原因——直接抛错的话，服务重启恢复会话时这个任务会从列表里消失
+    const cwdWhy = cwdProblem(this.cwd);
     // Spawn the pseudo-terminal
     this._pty = pty.spawn(DEFAULT_SHELL, [], {
       name: 'xterm-256color',
       cols: this.cols,
       rows: this.rows,
-      cwd: this.cwd,
+      cwd: cwdWhy ? homedir() : this.cwd,
       env,
       useConpty: false,
     });
 
     // Scrollback buffer (max 100 KB)
-    this._scrollback = '';
+    this._scrollback = cwdWhy ? `\r\n\x1b[33m[myhi] ${cwdWhy}。已改在 ${homedir()} 打开终端。\x1b[0m\r\n\r\n` : '';
     const MAX_SCROLLBACK = 100 * 1024;
 
     this._pty.onData((data) => {

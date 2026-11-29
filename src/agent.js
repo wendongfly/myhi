@@ -3,6 +3,7 @@ import { spawn, execSync } from 'child_process';
 import { join, resolve, normalize, dirname } from 'path';
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { homedir } from 'os';
+import { cwdProblem } from './cwd-check.js';
 import { randomUUID } from 'crypto';
 import { applySecretsToEnv, buildRedactor, redactDeep } from './secrets.js';
 import { buildPseudonymizer, loadMap, saveMap, appendAudit, adoptKey, dropMap } from './pseudo.js';
@@ -874,7 +875,9 @@ export class AgentSession extends EventEmitter {
       this._busy = false;
       this.emit('agent:busy', false);
       this._spawnFailed = true;
-      this.emit('agent:error', { message: err.code === 'ENOENT' ? CLAUDE_MISSING_MSG : `启动 Claude 失败: ${err.message}` });
+      // EACCES / ENOENT 常常不是 claude 的问题，而是进不去任务目录（spawn 时要先 chdir 进去）
+      const dirWhy = (err.code === 'EACCES' || err.code === 'ENOENT') ? cwdProblem(this.cwd) : '';
+      this.emit('agent:error', { message: dirWhy ? `启动 Claude 失败：${dirWhy}` : err.code === 'ENOENT' ? CLAUDE_MISSING_MSG : `启动 Claude 失败: ${err.message}` });
       err.reported = true;   // 已经告诉用户了，server 那边 catch 到别再原样转发一遍
       if (this._pendingReject) {
         this._pendingReject(err);

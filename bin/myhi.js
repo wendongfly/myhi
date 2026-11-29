@@ -918,10 +918,15 @@ WantedBy=multi-user.target
       ex('systemctl stop myhi.service', { stdio: 'pipe' });
       ex('systemctl disable myhi.service', { stdio: 'pipe' });
     } catch {}
+    // 服务实际以哪个用户运行，以服务文件里的 User= 为准：安装器用 root 运行时会把服务装成另建的普通用户（默认 myhi），
+    // 这时用 root 卸载，按当前用户算出来的是 myhi-root，真正的 sudoers 文件会残留
+    let svcUser = user;
+    try { const m = readFileSync(serviceFile, 'utf8').match(/^User=(\S+)$/m); if (m && /^[a-z_][a-z0-9_-]*\$?$/i.test(m[1])) svcUser = m[1]; } catch {}
     try {
       unlinkSync(serviceFile);
       // 清理 sudoers 与环境文件
-      try { unlinkSync(`/etc/sudoers.d/myhi-${user}`); } catch {}
+      try { unlinkSync(`/etc/sudoers.d/myhi-${svcUser}`); } catch {}
+      if (svcUser !== user) { try { unlinkSync(`/etc/sudoers.d/myhi-${user}`); } catch {} }
       try { unlinkSync(envFile); } catch {}
       ex('systemctl daemon-reload', { stdio: 'pipe' });
       console.log('[myhi] 已卸载 systemd 服务');

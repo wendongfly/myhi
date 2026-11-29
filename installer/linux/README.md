@@ -16,7 +16,9 @@
    bash ~/myhi-linux-installer/install-myhi.sh
    ```
 
-   脚本会自动：没装 Node 就装 Node ≥18 → 装/更新 myhi 与 Claude CLI（坏了自动补平台二进制）→ 部署随附的网关配置 → 注册 systemd 服务（开机自启、网页端可自升级）→ 放行防火墙 → 打印访问地址。
+   脚本会自动：没装 Node 就装 Node ≥18 → 缺编译工具就补装（node-pty 在部分 Linux 上要现场编译）→ 装/更新 myhi 与 Claude CLI（坏了自动补平台二进制）→ 部署随附的网关配置 → 注册 systemd 服务（开机自启）→ 放行防火墙 → 打印访问地址。
+
+   **用 root 直接运行也可以**（比如新建的 LXC / VPS 只有 root）：脚本会自动新建一个普通用户（默认 `myhi`，交互运行时可以改名）来运行服务，并把 `/root/.myhi` 里已有的数据迁过去。原因是 Claude Code 不允许 root 身份使用无人值守模式——服务若以 root 运行，网页能打开，但一发消息 AI 就退出。这个用户不设密码，网页使用用不到它；维护时 root 执行 `su - myhi` 进入。
 3. 浏览器打开打印的地址（如 `https://192.168.x.x:12300`，首次有自签证书警告，点「高级 → 继续前往」）。**首次登录密码见 `~/.myhi/password`**。
 4. 手机/平板在同一局域网直接访问同一地址。
 
@@ -27,6 +29,8 @@
 | `MYHI_VERSION` | `latest` | 指定版本，如 `MYHI_VERSION=1.3.213 bash install-myhi.sh` |
 | `PORT` | `12300` | 换端口，服务与防火墙一起跟着变 |
 | `SKIP_CLAUDE` | `0` | `SKIP_CLAUDE=1` 跳过 Claude CLI 安装 |
+| `MYHI_USER` | `myhi` | 用 root 运行时，新建 / 使用的服务用户名 |
+| `MYHI_ALLOW_ROOT` | `0` | `MYHI_ALLOW_ROOT=1` 坚持以 root 运行服务（**AI 功能不可用**，只用终端共享时才考虑） |
 
 ## 批量部署（一次配好、台台开箱即用）
 
@@ -39,7 +43,7 @@
 
 ## 升级怎么做
 
-- **网页点「更新」**（最省事）：仪表盘有新版会显示横幅，点一下自动升级并重启。安装时已自动配好 sudoers 免密（`/etc/sudoers.d/myhi-<用户>`），普通用户身份即可完成。
+- **网页点「更新」**（最省事）：仪表盘有新版会显示横幅，点一下自动升级并重启。前提是服务用户对 npm 全局目录有写权限（用 nvm 等用户级 Node 时满足）；Node 装在系统目录时请用下面的重跑安装器。安装器只给服务用户放行 `systemctl restart|stop myhi.service`（`/etc/sudoers.d/myhi-<用户>`），不放行任何 npm 命令。
 - **重跑安装器**（最可靠）：再执行一次 `bash install-myhi.sh`，幂等——先停服务释放文件 → `npm i -g @latest` → 重新拉起。
 
 运维批量升级：各机 `npm i -g @wendongfly/myhi@latest` 后 `sudo systemctl restart myhi`。
@@ -53,7 +57,7 @@ sudo systemctl stop myhi     # 停止 / restart 重启
 sudo myhi service uninstall  # 撤销服务（保留程序与数据）
 ```
 
-服务以**安装时的真实用户**身份运行（`sudo` 安装时通过 SUDO_USER 识别），myhi 里开的终端就是普通用户权限，不开 root 后门。
+服务以**安装时的真实用户**身份运行（`sudo` 安装时通过 SUDO_USER 识别；root 直接运行时是自动新建的普通用户），myhi 里开的终端就是普通用户权限，不开 root 后门。
 
 ## 卸载
 

@@ -10,7 +10,10 @@
 #   7) 防火墙放行端口（ufw/firewalld，仅在活跃时动）；
 #   8) 打印访问地址与首次密码位置。
 # 用法：普通用户运行（需要 sudo 权限）：bash install-myhi.sh
-#   环境变量：MYHI_VERSION=1.3.213 指定版本（默认 latest）；PORT=13000 换端口；SKIP_CLAUDE=1 跳过 Claude CLI。
+#   也可以直接用 root 运行：会自动建普通用户（默认 myhi）来跑服务——Claude Code 不允许 root 身份使用
+#   无人值守模式，服务若以 root 运行，AI 一发消息就退出。
+#   环境变量：MYHI_VERSION=1.3.213 指定版本（默认 latest）；PORT=13000 换端口；SKIP_CLAUDE=1 跳过 Claude CLI；
+#             MYHI_USER=xxx 指定 root 运行时新建 / 使用的服务用户（默认 myhi）；MYHI_ALLOW_ROOT=1 坚持以 root 运行（AI 不可用）。
 # 幂等：重复运行 = 升级（先停服务再 npm i -g 再拉起）。
 set -u
 
@@ -36,6 +39,53 @@ if [[ "$(id -u)" != "0" ]]; then
   SUDO="sudo"
 fi
 as_root() { if [[ -n "$SUDO" ]]; then $SUDO "$@"; else "$@"; fi; }
+ORIG_HOME="$REAL_HOME"   # 下面若从 root 换成普通用户，旧的 /root/.myhi 里可能还有在跑的 daemon / 数据
+
+# ---------- 0b) 不以 root 身份运行 myhi 服务 ----------
+# Claude Code 拒绝在 root / sudo 身份下使用 --dangerously-skip-permissions，而 myhi 无人值守必须用它：
+# 服务若装成 User=root，网页能打开、终端能用，一发消息 AI 就「异常退出 (code 1)」。
+# 直接以 root 运行本脚本（不是 sudo）时，默认建一个普通用户来运行服务（只给它重启 / 停止 myhi 服务的 sudo 权限，
+# 由 myhi service install 配置），并把 /root/.myhi 里已有的数据迁过去。
+SVC_SWITCHED=0
+if [[ "$REAL_USER" == "root" ]]; then
+  if [[ "${MYHI_ALLOW_ROOT:-0}" == "1" ]]; then
+    warn "MYHI_ALLOW_ROOT=1：服务将以 root 运行——Claude Code 不允许 root 使用无人值守模式，AI 功能将不可用"
+  else
+    SVC_USER="${MYHI_USER:-myhi}"
+    warn "检测到以 root 运行。Claude Code 不允许 root 身份使用无人值守模式，服务以 root 运行时 AI 用不了。"
+    if [[ -t 0 && -z "${MYHI_USER:-}" ]]; then
+      read -r -p "    将新建（或使用已有的）普通用户来运行 myhi，用户名 [myhi]（直接回车即可）：" ANS || true
+      [[ -n "${ANS:-}" ]] && SVC_USER="$ANS"
+    fi
+    [[ "$SVC_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "用户名不合法：$SVC_USER（小写字母开头，只含小写字母、数字、_、-）"
+    [[ "$SVC_USER" != "root" ]] || die "服务用户不能是 root（坚持用 root 请设 MYHI_ALLOW_ROOT=1）"
+    if id -u "$SVC_USER" >/dev/null 2>&1; then
+      ok "使用已有用户：$SVC_USER"
+    else
+      if command -v useradd >/dev/null 2>&1; then
+        useradd -m -s /bin/bash "$SVC_USER" 2>/dev/null || useradd -m "$SVC_USER" || die "创建用户 $SVC_USER 失败"
+      elif command -v adduser >/dev/null 2>&1; then
+        adduser -D "$SVC_USER" >/dev/null 2>&1 || adduser --disabled-password --gecos "" "$SVC_USER" >/dev/null || die "创建用户 $SVC_USER 失败"
+      else
+        die "系统没有 useradd / adduser，请先手动建一个普通用户，再用它 sudo 运行本脚本"
+      fi
+      ok "已创建用户 $SVC_USER（不设密码，也不需要：网页使用用不到它；维护时 root 执行 su - $SVC_USER 即可进入）"
+    fi
+    REAL_USER="$SVC_USER"
+    REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6 || true)"
+    [[ -n "$REAL_HOME" && "$REAL_HOME" != "/" ]] || die "找不到用户 $REAL_USER 的主目录"
+    if [[ ! -d "$REAL_HOME" ]]; then   # 已有的系统账户可能没有主目录（useradd -M）：myhi 的数据要放在它下面
+      mkdir -p "$REAL_HOME" && chown "$REAL_USER:" "$REAL_HOME" && chmod 750 "$REAL_HOME" || die "无法创建 $REAL_HOME"
+      ok "已为 $REAL_USER 创建主目录 $REAL_HOME"
+    fi
+    # root 下已有的 myhi 数据（管理密码、网关配置、会话记录）迁到新用户下；新用户已有数据就不覆盖
+    if [[ -d "$ORIG_HOME/.myhi" && ! -e "$REAL_HOME/.myhi" ]]; then
+      cp -a "$ORIG_HOME/.myhi" "$REAL_HOME/" && chown -R "$REAL_USER:" "$REAL_HOME/.myhi" \
+        && ok "已把 $ORIG_HOME/.myhi 迁到 $REAL_HOME/.myhi（原目录保留）"
+    fi
+    SVC_SWITCHED=1
+  fi
+fi
 
 # ---------- 1) Node ≥ 18 ----------
 node_major() { node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/' | grep -E '^[0-9]+$' || echo 0; }
@@ -71,20 +121,47 @@ ensure_node
 [[ "$(node_major)" -ge 18 ]] || die "Node 版本太旧（$(node -v)，需 ≥18）。请升级后重跑"
 ok "Node: $(node -v)  ($(command -v node))"
 
+# ---------- 1b) 编译工具（node-pty 在部分 Linux 上要现场编译）----------
+# node-pty 的 npm 包不一定带当前平台的预编译文件（如 1.1.0 只带 darwin / win32），Linux 上会走 node-gyp
+# 现场编译，需要 make / g++ / python3。干净的 Debian / Ubuntu / LXC 默认没有 → npm 安装 code 1 失败
+ensure_build_tools() {
+  local miss=() t
+  for t in make g++ python3; do command -v "$t" >/dev/null 2>&1 || miss+=("$t"); done
+  [[ ${#miss[@]} -eq 0 ]] && return 0
+  info "缺少编译工具（${miss[*]}），node-pty 可能需要现场编译，自动安装..."
+  if command -v apt-get >/dev/null 2>&1; then
+    as_root apt-get update -qq >/dev/null 2>&1
+    as_root apt-get install -y build-essential python3 >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+    local pm; command -v dnf >/dev/null 2>&1 && pm=dnf || pm=yum
+    as_root "$pm" install -y gcc gcc-c++ make python3 >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then
+    as_root apk add --no-cache build-base python3 linux-headers >/dev/null 2>&1 || true
+  elif command -v pacman >/dev/null 2>&1; then
+    as_root pacman -S --needed --noconfirm base-devel python >/dev/null 2>&1 || true
+  fi
+  miss=(); for t in make g++ python3; do command -v "$t" >/dev/null 2>&1 || miss+=("$t"); done
+  if [[ ${#miss[@]} -eq 0 ]]; then ok "编译工具已就绪（make / g++ / python3）"
+  else warn "仍缺少 ${miss[*]}：若下面 npm 安装报 node-pty / node-gyp 错误，请先手动安装编译工具（Debian/Ubuntu：apt install build-essential）"; fi
+}
+ensure_build_tools
+
 # ---------- 2) 停掉可能在跑的 myhi（升级路径）----------
 if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files 2>/dev/null | grep -q '^myhi\.service'; then
   info "停止正在运行的 myhi 服务..."
   as_root systemctl stop myhi.service >/dev/null 2>&1 || true
 fi
-DAEMON_PID_FILE="$REAL_HOME/.myhi/daemon.pid"
-if [[ -f "$DAEMON_PID_FILE" ]]; then
+for H in "$REAL_HOME" "$ORIG_HOME"; do   # 从 root 换成普通用户时，root 下可能还有一个在跑
+  DAEMON_PID_FILE="$H/.myhi/daemon.pid"
+  [[ -f "$DAEMON_PID_FILE" ]] || continue
   DPID="$(tr -dc '0-9' < "$DAEMON_PID_FILE")"
   if [[ -n "$DPID" ]] && kill -0 "$DPID" 2>/dev/null; then
     info "停掉手动启动的 daemon (PID $DPID)..."
-    kill "$DPID" 2>/dev/null || true; sleep 2
-    kill -0 "$DPID" 2>/dev/null && kill -9 "$DPID" 2>/dev/null || true
+    as_root kill "$DPID" 2>/dev/null || true; sleep 2
+    kill -0 "$DPID" 2>/dev/null && as_root kill -9 "$DPID" 2>/dev/null || true
   fi
-fi
+  [[ "$H" == "$ORIG_HOME" ]] && break
+done
 
 # ---------- 3) npm 装/更新 myhi ----------
 # 先按当前用户装（nvm/用户级 prefix 直接成功）；失败（系统级 prefix 无写权限）再用 sudo 重试。
@@ -175,6 +252,7 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   info "注册 systemd 服务（myhi.service，开机自启）..."
   if [[ -n "$SUDO" ]]; then $SUDO env PORT="$PORT" "$MYHI_BIN" service install;
+  elif [[ "$SVC_SWITCHED" == "1" ]]; then env PORT="$PORT" SUDO_USER="$REAL_USER" "$MYHI_BIN" service install;   # 服务装成 User=$REAL_USER
   else env PORT="$PORT" "$MYHI_BIN" service install; fi
   if [[ $? -eq 0 ]]; then
     ok "服务已启动并设为开机自启（systemctl status myhi / journalctl -u myhi -f）"
@@ -213,5 +291,23 @@ LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 info "访问地址：$URL   （首次有自签证书警告，浏览器点『高级 → 继续前往』）"
 info "首次密码见：$REAL_HOME/.myhi/password"
+if [[ "$SVC_SWITCHED" == "1" ]]; then
+  info "服务以普通用户 $REAL_USER 运行（数据目录 $REAL_HOME/.myhi）；维护时 root 执行：su - $REAL_USER"
+  # 从 root 迁过来的任务，目录可能还在 /root 下：新用户进不去，一发消息就报 spawn EACCES
+  OLD_TASKS="$(node -e '
+    const [f, home] = process.argv.slice(1);
+    let a = []; try { a = JSON.parse(require("fs").readFileSync(f, "utf8")); } catch {}
+    if (!Array.isArray(a)) a = a.sessions || [];
+    for (const s of a) { const c = String(s.cwd || ""); if (c === home || c.startsWith(home + "/")) console.log("      · " + (s.title || s.id) + "  →  " + c); }
+  ' "$REAL_HOME/.myhi/sessions.json" "$ORIG_HOME" 2>/dev/null || true)"
+  if [[ -n "$OLD_TASKS" ]]; then
+    warn "下面这些任务的目录在 $ORIG_HOME 下，$REAL_USER 用户进不去（发消息会报权限错误）："
+    printf '%s\n' "$OLD_TASKS"
+    warn "请在网页里打开这些任务，把目录改到 $REAL_HOME 下面（项目文件先挪过去：cp -a $ORIG_HOME/项目 $REAL_HOME/ && chown -R $REAL_USER: $REAL_HOME/项目），或者新建任务"
+  fi
+  if [[ -d "$ORIG_HOME/.claude" && ! -d "$REAL_HOME/.claude" ]]; then
+    warn "你之前在 root 下用过 Claude（$ORIG_HOME/.claude）。若用的是 Claude 账号登录（不是网关），请以 $REAL_USER 重新登录一次：su - $REAL_USER -c claude"
+  fi
+fi
 info "升级：网页点「更新」横幅，或重跑本脚本（幂等 = 干净升级）"
 ok  "安装完成！"

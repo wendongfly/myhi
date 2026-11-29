@@ -2,6 +2,16 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.232 — 安装器避开 root 坑、草稿默认自动发送 / Installer root handling, auto-send drafts
+
+- **Linux 安装器用 root 直接运行时，自动改用普通用户（默认 `myhi`）运行服务**：Claude Code 不允许 root 身份使用无人值守模式，服务以 root 运行时网页能打开、一发消息 AI 就退出。已有的 `/root/.myhi` 数据会迁过去，目录还在 `/root` 下的旧任务会列出来提示修改。可用 `MYHI_USER` 指定用户名，`MYHI_ALLOW_ROOT=1` 坚持用 root（AI 不可用）。用 sudo 或 WSL 安装器运行时行为不变。
+- **安装器自动补装编译工具**：node-pty 在部分 Linux 上要现场编译，干净的系统缺 gcc / make 会安装失败，现在按发行版自动装。
+- **任务目录进不去时说清原因**：以前只报 `spawn EACCES`，目录不存在时还会被误报成「Claude 没安装」；终端任务目录进不去时改在主目录打开并说明，不再从任务列表消失。
+- **新建草稿默认自动发送**：AI 正忙时发的消息、草稿箱新写、首页「记一条」都默认在轮到时自动发出；AI 空闲时特意「存消息框内容」仍为手动。
+- `myhi service uninstall` 按服务实际的用户清理 sudoers。
+
+Linux installer: when run directly as root it now creates a normal user (default `myhi`) to run the service, since Claude Code refuses unattended mode as root; it also installs build tools needed to compile node-pty. Clearer errors when a task directory is missing or not accessible. New drafts auto-send by default.
+
 ## 1.3.231 — 会话里直接显示图片 / Inline images in chat
 
 - **AI 回复里提到的图片**：路径变成可点的链接，回复下方直接显示缩略图，点开看大图；文件不存在或在任务目录外时自动隐藏。

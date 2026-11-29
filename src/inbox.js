@@ -185,7 +185,8 @@ export function addDraft(d = {}, sess = null) {
     cwd,
     projectName: projectNameOf(cwd),
     owner: d.owner || sess?.owner || null,
-    autoSend: !!d.autoSend,
+    // 默认自动发送（大多数人存草稿就是想排队、干完接着发）；调用方明确传 false 才是手动
+    autoSend: d.autoSend === undefined ? true : !!d.autoSend,
     source: d.source || 'manual',   // manual | busy（忙时自动转存）| home（首页随手记）| merged（合并而来）
     order: Date.now(),              // 队列位置：新记的排到最后
     createdAt: Date.now(),
@@ -306,7 +307,7 @@ export function buildDraftPrompt(d) {
 
 /**
  * 取某会话下一条待自动接力的草稿（按队列顺序）。没有则 null。
- * 只返回明确勾了 autoSend 的 —— 自动接力默认关，不勾就只能手动取回。
+ * 只返回 autoSend 的（新建草稿默认自动；用户改成「手动」的只能手动取回）。
  */
 export function nextAutoSendDraft(sessionId) {
   if (!sessionId) return null;

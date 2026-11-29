@@ -1279,7 +1279,7 @@
             <button class="dr-btn" onclick="document.getElementById('inbox-new-file').click()" title="也可以直接 Ctrl+V 粘贴截图">📷</button>
             <input type="file" id="inbox-new-file" accept="image/*" style="display:none" onchange="uploadInboxImage(this.files[0]); this.value='';">
             <label data-ico style="display:flex;align-items:center;gap:0.3rem;font-size:0.7rem;color:var(--muted);cursor:pointer" title="这条也参与自动发送">
-              <input type="checkbox" id="inbox-new-autosend" style="width:0.95rem;height:0.95rem"> ⚡ 自动
+              <input type="checkbox" id="inbox-new-autosend" checked style="width:0.95rem;height:0.95rem"> ⚡ 自动
             </label>
             <a onclick="saveDraftFromInput('manual')" class="ib-link" title="把下方消息框里已写的内容存为草稿">存消息框内容</a>
             <button class="dr-btn take" style="margin-left:auto;padding:0.35rem 0.95rem" onclick="addDraftHere()">＋ 记下来</button>
@@ -6494,7 +6494,7 @@
       const ta = document.getElementById('inbox-new-text');
       if (ta) ta.value = '';
       const cb = document.getElementById('inbox-new-autosend');
-      if (cb) cb.checked = false;
+      if (cb) cb.checked = true;   // 默认自动发送；不想自动就取消勾选
       clearInboxNewImage();
       _ibSelMode = false; _ibSel.clear(); _ibEditing = null;
       ibTab('this');
@@ -6812,6 +6812,8 @@
         text,
         sessionId: SESSION_ID,
         source,
+        // AI 正忙 → 自动排队，干完接着发；AI 空闲时不直接发、特意存草稿 → 留着手动发（自动的话空闲时会立刻发走）
+        autoSend: source === 'busy' || workState !== 'idle',
         images: _pendingImages.map(im => ({ path: im.path, name: '图片' })),
         files: _pendingFile ? [{ path: _pendingFile.path, name: _pendingFile.name }] : [],
       };
@@ -6826,7 +6828,7 @@
         await refreshInbox();
         if (document.getElementById('inbox-sheet').classList.contains('open')) renderInbox();
         addStatusMessage(source === 'busy'
-          ? '📥 AI 还在跑，已把这条存进草稿（没有丢），干完后可取回发送'
+          ? '📥 AI 还在跑，已把这条存进草稿（没有丢），干完会自动接着发（草稿里可改成手动）'
           : '📥 已存进草稿');
         return true;
       } catch (e) {
