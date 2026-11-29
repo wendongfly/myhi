@@ -9,6 +9,8 @@
 - **任务目录进不去时说清原因**：以前只报 `spawn EACCES`，目录不存在时还会被误报成「Claude 没安装」；终端任务目录进不去时改在主目录打开并说明，不再从任务列表消失。
 - **新建草稿默认自动发送**：AI 正忙时发的消息、草稿箱新写、首页「记一条」都默认在轮到时自动发出；AI 空闲时特意「存消息框内容」仍为手动。
 - `myhi service uninstall` 按服务实际的用户清理 sudoers。
+- **安装器放行 Claude 的 npm 作用域目录权限**：npm 以 root 安装时 `@anthropic-ai/*` 目录可能落成 700，root 手敲 `claude` 正常、服务用户 spawn 却报 `spawn EACCES`——现在装完自动 `chmod -R a+rX` 放行。
+- 另新增 Windows 11 WSL Ubuntu 一键安装器（`installer/wsl/`：开 WSL + 装 Ubuntu + systemd + mirrored 网络 + 防火墙，可顺手复用 Linux 安装器装 myhi，详见 installer/wsl/README.md）。
 
 Linux installer: when run directly as root it now creates a normal user (default `myhi`) to run the service, since Claude Code refuses unattended mode as root; it also installs build tools needed to compile node-pty. Clearer errors when a task directory is missing or not accessible. New drafts auto-send by default.
 

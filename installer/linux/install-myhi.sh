@@ -221,6 +221,13 @@ if [[ "$SKIP_CLAUDE" != "1" ]]; then
   fi
   # 不因 claude 装失败而中断整体部署（可事后手动补）
   if [[ -n "$CV" ]]; then ok "Claude CLI 可用：v$CV"; else warn "Claude CLI 仍不可用，请事后排查：claude --version"; fi
+  # 作用域目录权限坑：npm 以 root 安装时 @anthropic-ai/* 目录可能落成 700——root 能执行、
+  # 服务用户 spawn /usr/bin/claude 会 EACCES（命令行 root 下手敲正常，容易漏诊）。放行目录执行位。
+  CLAUDE_NPM_ROOT="$(npm root -g 2>/dev/null)"
+  if [[ -n "$CLAUDE_NPM_ROOT" && -d "$CLAUDE_NPM_ROOT/@anthropic-ai/claude-code" ]]; then
+    chmod -R a+rX "$CLAUDE_NPM_ROOT/@anthropic-ai" 2>/dev/null || true
+    ok "已放行 $CLAUDE_NPM_ROOT/@anthropic-ai 的目录执行位（防服务用户 EACCES）"
+  fi
 fi
 
 # ---------- 4) 定位 myhi 可执行文件 ----------
