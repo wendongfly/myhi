@@ -27,6 +27,11 @@ if (existsSync(join(root, 'dist/attach-tmp/index.js'))) {
   }
 }
 
+// 2b. 分身层（twin.js 零依赖）：bin/myhi.js 的 `myhi twin` 子命令直接 import，原样拷一份
+copyFileSync(join(root, 'src/twin.js'), join(root, 'dist/twin.js'));
+copyFileSync(join(root, 'src/twin-gate.js'), join(root, 'dist/twin-gate.js'));   // myhi twin gate test 用（只依赖 twin.js）
+copyFileSync(join(root, 'src/twin-connectors.js'), join(root, 'dist/twin-connectors.js'));   // myhi twin connectors / query / check 用（只依赖 twin.js）
+
 // 3. Copy public assets
 const publicFiles = ['chat.html', 'index.html', 'grid.html', 'studio.html', 'minutes.html', 'terminal.html', 'login.html', 'admin.html', 'icon.png', 'icon.svg', 'manifest.json'];
 for (const f of publicFiles) {

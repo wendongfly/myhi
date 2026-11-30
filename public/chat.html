@@ -1405,6 +1405,21 @@
       <button id="ask-sheet-cancel" class="action-sheet-cancel" onclick="closeAskSheet()">取消</button>
     </div>
   </div>
+  <!-- 分身审批闸门：AI 要做危险操作（删除 / git push / 写库 / 外发…）前暂停，等批准 -->
+  <div id="gate-sheet" class="action-sheet">
+    <div class="action-sheet-backdrop" onclick="closeGateSheet()"></div>
+    <div class="action-sheet-box" style="max-height:75vh;display:flex;flex-direction:column">
+      <div class="action-sheet-title">🛡 审批闸门 · <span id="gate-rule"></span></div>
+      <div style="font-size:0.78rem;color:var(--text2);padding:0 0.2rem 0.4rem"><span id="gate-what">AI 要执行下面的操作，已暂停等你决定。</span><span id="gate-left"></span></div>
+      <pre id="gate-summary" style="flex:1;overflow:auto;margin:0 0 0.5rem;padding:0.6rem;background:var(--bg2,#0003);border-radius:8px;font-size:0.78rem;white-space:pre-wrap;word-break:break-all;scrollbar-width:thin"></pre>
+      <input id="gate-reason" class="slash-inp" placeholder="驳回理由（可选，会转告 AI）" autocomplete="off" style="margin-bottom:0.4rem">
+      <div class="plan-btns">
+        <button class="action-sheet-cancel" style="background:var(--green);color:#fff;font-weight:600" onclick="decideGate(true)">✅ 批准执行</button>
+        <button class="action-sheet-cancel" style="background:var(--red,#d9534f);color:#fff;font-weight:600" onclick="decideGate(false)">⛔ 驳回</button>
+        <button class="action-sheet-cancel" onclick="closeGateSheet()">稍后再看</button>
+      </div>
+    </div>
+  </div>
   <!-- 方案审批：计划模式下 AI 用 ExitPlanMode 提交方案 -->
   <!-- 长方案也要审得动：电脑上宽屏 + 左侧目录，手机全屏；「AI 帮我看重点」先出摘要；选中一段可引用到意见框 -->
   <div id="plan-sheet" class="action-sheet">
@@ -5793,6 +5808,7 @@
     //   老 claude（没有交互通道）：沿用旧做法——看到 tool_use 就弹窗，答案当新消息发出去。
     let _askCtlId = null;                 // 当前问答弹窗对应的交互 id（null = 旧模式）
     let _planCtl = null;                  // 待审批的方案 { id, plan }
+    let _gates = [], _gateTick = null;    // 🛡 分身审批闸门：待批准的危险操作（排队）
     const _ctlToolUseIds = new Set();     // 已由交互通道接管的 tool_use，旧路径别再弹一次
     function ensureControl() { if (!isController && canTakeControl()) socket.emit('take-control', { sessionId: SESSION_ID }); }
     function answerAsk(map, display) {
@@ -5830,24 +5846,59 @@
         _planCtl = { id: v.id, plan: v.plan || '' };
         openPlanSheet();
         _postStatus('waiting');
+      } else if (v.kind === 'gate') {
+        if (!_gates.some((g) => g.id === v.id)) _gates.push(v);
+        openGateSheet();
+        _postStatus('waiting');
       }
       renderPendingBar();
     });
     socket.on('agent:interaction-closed', ({ id } = {}) => {
       if (_askCtlId === id) { _askCtlId = null; _clearAsk(); }
       if (_planCtl?.id === id) { _planCtl = null; closePlanSheet(); }
+      if (_gates.some((g) => g.id === id)) { _gates = _gates.filter((g) => g.id !== id); _gates.length ? openGateSheet() : closeGateSheet(); }
       renderPendingBar();
     });
+    // ── 🛡 分身审批闸门：可能同时有几条（排队，一次处理一条）──
+    window.openGateSheet = function() {
+      const g = _gates[0];
+      if (!g) return closeGateSheet();
+      document.getElementById('gate-rule').textContent = (g.gate?.rule || '危险操作') + (_gates.length > 1 ? `（还有 ${_gates.length - 1} 条排队）` : '');
+      document.getElementById('gate-summary').textContent = g.gate?.summary || '';
+      document.getElementById('gate-what').textContent = g.gate?.kind === 'push' ? '分身要把下面的内容推送给别人，批准后才发出。' : 'AI 要执行下面的操作，已暂停等你决定。';
+      const left = () => {
+        const ms = (g.deadline || 0) - Date.now();
+        document.getElementById('gate-left').textContent = ms > 0 ? `${Math.ceil(ms / 60000)} 分钟内不处理将自动驳回。` : '';
+      };
+      left(); clearInterval(_gateTick); _gateTick = setInterval(left, 15000);
+      document.getElementById('gate-sheet').classList.add('open');
+    };
+    window.closeGateSheet = function() {
+      clearInterval(_gateTick);
+      document.getElementById('gate-sheet').classList.remove('open');
+    };
+    window.decideGate = function(approve) {
+      const g = _gates[0];
+      if (!g) return closeGateSheet();
+      ensureControl();
+      const fb = document.getElementById('gate-reason').value.trim();
+      socket.emit('agent:respond', { id: g.id, decision: { approve, feedback: approve ? '' : fb } });
+      document.getElementById('gate-reason').value = '';
+      _gates.shift();
+      _gates.length ? openGateSheet() : closeGateSheet();
+      renderPendingBar();
+    };
     // 输入框上方的「AI 在等你」提示条：弹窗被收起后从这里再打开
     function renderPendingBar() {
       try { updateInjectBtn(); } catch {}
       const bar = document.getElementById('pending-bar');
       if (!bar) return;
-      const txt = _planCtl ? '📋 AI 提交了方案，等你审批' : _askCtlId ? '❓ AI 在等你回答一个问题' : '';
+      const txt = _gates.length ? `🛡 有 ${_gates.length} 个危险操作等你批准` : _planCtl ? '📋 AI 提交了方案，等你审批' : _askCtlId ? '❓ AI 在等你回答一个问题' : '';
       bar.textContent = txt ? txt + ' · 点这里查看' : '';
       bar.style.display = txt ? '' : 'none';
     }
     window.reopenPending = function() {
+      if (_gates.length) return openGateSheet();
       if (_planCtl) return openPlanSheet();
       if (_askCtlId) document.getElementById('ask-sheet').classList.add('open');
     };

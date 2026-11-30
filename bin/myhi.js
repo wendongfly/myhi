@@ -227,6 +227,212 @@ if (cmd === 'attach') {
   process.argv.splice(2, 1);
   await import('../dist/attach.js');
 
+} else if (cmd === 'twin') {
+  // 分身层（~/.myhi/twin/）：M1 全局记忆。逻辑在 src/twin.js，构建时原样拷到 dist/twin.js
+  const { initTwin, twinStatus } = await import('../dist/twin.js');
+  const sub = process.argv[3];
+  if (sub === 'init') {
+    const nameIdx = process.argv.indexOf('--name');
+    const { paths, made } = initTwin({ name: nameIdx > 0 ? process.argv[nameIdx + 1] : '' });
+    console.log(made.length ? `[myhi] 分身目录已就绪：${paths.dir}\n  新建：\n    ${made.join('\n    ')}` : `[myhi] 分身目录已存在，未改动：${paths.dir}`);
+    console.log(`  往 ${paths.index} 写索引（格式同 Claude Code 的 MEMORY.md）；新开 / 重启的会话即可读到`);
+  } else if (!sub || sub === 'status') {
+    const st = twinStatus();
+    if (!st.exists) {
+      console.log(`[myhi] 还没有分身（${st.paths.dir} 不存在），行为与原来一致。用 myhi twin init [--name 你的名字] 创建`);
+    } else {
+      console.log(`[myhi] 分身目录：${st.paths.dir}`);
+      console.log(`  全局记忆注入：${st.enabled ? '开' : '关'}　索引 ${st.entries} 条 / ${st.indexChars} 字符（上限 ${st.maxChars}，超出按行截断）`);
+      console.log(`  可用账号：机主（主口令会话）${(st.conf.users || []).length ? ' + ' + st.conf.users.join(', ') : ''}`);
+    }
+  } else if (sub === 'list' || sub === 'ls') {
+    const { loadTasks, loadSchedState, nextRunAt, twinExists } = await import('../dist/twin.js');
+    if (!twinExists()) { console.log('[myhi] 还没有分身，先 myhi twin init'); process.exit(0); }
+    const { tasks, errors } = loadTasks();
+    const state = loadSchedState();
+    if (!tasks.length) console.log('[myhi] 还没有分身定时任务。用 myhi twin add 添加');
+    for (const t of tasks) {
+      const st = state[t.id] || {};
+      const n = nextRunAt(t, st);
+      console.log(`  ${t.enabled ? '●' : '○'} ${t.id}  「${t.name}」  ${t.cron ? 'cron ' + t.cron : '一次性 ' + new Date(t.at).toLocaleString('zh-CN')}`);
+      console.log(`      下次：${n ? n.toLocaleString('zh-CN') : '—'}　上次：${st.lastRunAt ? new Date(st.lastRunAt).toLocaleString('zh-CN') + ' ' + (st.lastStatus || '') : '—'}${st.lastNote ? '（' + st.lastNote + '）' : ''}`);
+    }
+    if (errors.length) console.log('\n  ⚠ scheduled.json 里有写错的任务（已忽略）：\n    ' + errors.join('\n    '));
+  } else if (sub === 'add') {
+    const { normalizeTask, loadRawTasks, saveRawTasks, twinExists, cronNext } = await import('../dist/twin.js');
+    if (!twinExists()) { console.log('[myhi] 还没有分身，先 myhi twin init'); process.exit(1); }
+    const opt = (k) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : undefined; };
+    const raw = { id: process.argv[4], name: opt('name'), cron: opt('cron'), at: opt('at'), prompt: opt('prompt'), cwd: opt('cwd'), model: opt('model') };
+    if (process.argv.includes('--fresh')) raw.fresh = true;
+    if (process.argv.includes('--no-catchup')) raw.catchUp = false;
+    if (opt('timeout')) raw.timeoutMin = Number(opt('timeout'));
+    if (opt('push') !== undefined) raw.push = opt('push').split(',').map((x) => x.trim()).filter(Boolean);
+    if (opt('push-on')) raw.pushOn = opt('push-on');
+    for (const k of Object.keys(raw)) if (raw[k] === undefined) delete raw[k];
+    const r = normalizeTask(raw);
+    if (r.error) {
+      console.log(`[myhi] ${r.error}\n用法: myhi twin add <id> --cron "3 9 * * 1" --prompt "生成本周管理简报" [--name 周简报] [--cwd 目录] [--model 模型] [--fresh] [--no-catchup] [--timeout 分钟]\n      一次性任务把 --cron 换成 --at "2026-12-01T09:00"`);
+      process.exit(1);
+    }
+    const list = loadRawTasks();
+    const i = list.findIndex((t) => t?.id === raw.id);
+    if (i >= 0) list[i] = { ...list[i], ...raw }; else list.push({ ...raw, createdAt: new Date().toISOString() });
+    saveRawTasks(list);
+    const n = r.task.cron ? cronNext(r.task.cron) : new Date(r.task.at);
+    console.log(`[myhi] 已${i >= 0 ? '更新' : '添加'}分身任务 ${raw.id}，下次：${n ? n.toLocaleString('zh-CN') : '（这个 cron 一年内都不会触发，检查一下）'}。myhi server 15 秒内生效`);
+  } else if (sub === 'remove' || sub === 'rm') {
+    const { loadRawTasks, saveRawTasks } = await import('../dist/twin.js');
+    const id = process.argv[4];
+    const list = loadRawTasks();
+    const left = list.filter((t) => t?.id !== id);
+    if (left.length === list.length) { console.log(`[myhi] 没有 id 为 ${id} 的任务`); process.exit(1); }
+    saveRawTasks(left);
+    console.log(`[myhi] 已删除分身任务 ${id}（它的分身会话保留在任务列表里，不需要可以手动删）`);
+  } else if (sub === 'enable' || sub === 'disable') {
+    const { loadRawTasks, saveRawTasks } = await import('../dist/twin.js');
+    const id = process.argv[4];
+    const list = loadRawTasks();
+    const t = list.find((x) => x?.id === id);
+    if (!t) { console.log(`[myhi] 没有 id 为 ${id} 的任务`); process.exit(1); }
+    t.enabled = sub === 'enable';
+    saveRawTasks(list);
+    console.log(`[myhi] 分身任务 ${id} 已${t.enabled ? '启用' : '停用'}`);
+  } else if (sub === 'run') {
+    const { loadTasks, requestRun } = await import('../dist/twin.js');
+    const id = process.argv[4];
+    if (!loadTasks().tasks.some((t) => t.id === id)) { console.log(`[myhi] 没有 id 为 ${id} 的任务（myhi twin list 看看）`); process.exit(1); }
+    requestRun(id);
+    console.log(`[myhi] 已请求立即运行 ${id}：myhi server 15 秒内开跑（server 没在运行的话，等它启动后跑）。过程在任务列表的「🧬 分身·…」会话里看`);
+  } else if (sub === 'channels') {
+    const { loadTwinConfig } = await import('../dist/twin.js');
+    const conf = loadTwinConfig();
+    if (!conf) { console.log('[myhi] 还没有分身，先 myhi twin init'); process.exit(0); }
+    console.log('  web        myhi-web   内置：落进分身会话，首页卡片亮「新完成」');
+    for (const [name, c] of Object.entries(conf.channels || {})) {
+      console.log(`  ${name.padEnd(10)} ${String(c?.type || '?').padEnd(10)} ${c?.self ? '发给本人' : '⚠ 发给他人（自动推送要等审批闸门 M4）'}${c?.maxBytes ? '　上限 ' + c.maxBytes + ' 字节' : ''}`);
+    }
+    if (!Object.keys(conf.channels || {}).length) console.log(`\n  在 ~/.myhi/twin/twin.json 的 "channels" 里声明，例如：
+    "me":    { "type": "command", "command": "bash ~/bin/push_me.sh", "self": true, "maxBytes": 3800 }
+    "wecom": { "type": "wecom-app", "corpId": "ww…", "agentId": 1000002, "secret": "WECOM_APP_SECRET", "toUser": "你的企微 userid", "self": true }
+  command：markdown 从 stdin 传给命令，myhi 密钥库作为环境变量；退出码 0 且最后一行 JSON 的 errcode 为 0（或没有）= 成功
+  wecom-app：secret 写密钥库里的名字（会话页「🔑 密钥」录入），不写明文`);
+  } else if (sub === 'push') {
+    const { requestPush } = await import('../dist/twin.js');
+    const ch = process.argv[4];
+    if (!ch) { console.log('用法: myhi twin push <通道> [内容]（不写内容发一条测试消息）'); process.exit(1); }
+    const resFile = requestPush(ch, process.argv.slice(5).join(' '));
+    console.log(`[myhi] 已交给 myhi server 发送（通道 ${ch}），等结果…`);
+    const { existsSync: ex2, unlinkSync } = await import('fs');
+    let r = null;
+    for (let i = 0; i < 60 && !r; i++) {
+      await new Promise((res) => setTimeout(res, 1000));
+      if (ex2(resFile)) { try { r = JSON.parse(readFileSync(resFile, 'utf8')); unlinkSync(resFile); } catch {} }
+    }
+    if (!r) { console.log('[myhi] 60 秒没等到结果：myhi server 在运行吗？（myhi status）'); process.exit(1); }
+    console.log(r.ok ? `[myhi] ✅ 发送成功${r.errcode != null ? '（errcode=' + r.errcode + '）' : ''}` : `[myhi] ❌ 发送失败：${r.error}`);
+    process.exit(r.ok ? 0 : 1);
+  } else if (sub === 'gate' || sub === 'gates') {
+    const { gateConfig, matchGate } = await import('../dist/twin-gate.js');
+    const { twinExists } = await import('../dist/twin.js');
+    if (!twinExists()) { console.log('[myhi] 还没有分身，先 myhi twin init'); process.exit(0); }
+    const cfg = gateConfig();
+    if (process.argv[4] === 'test') {
+      const cmd = process.argv.slice(5).join(' ');
+      if (!cmd) { console.log('用法: myhi twin gate test "要试判的命令"'); process.exit(1); }
+      const m = matchGate('Bash', { command: cmd }, cfg);
+      console.log(m ? `[myhi] 🛡 会被拦下等审批：${m.rule}` : '[myhi] ✅ 不需要审批，直接放行');
+      process.exit(0);
+    }
+    console.log(`[myhi] 审批闸门：${cfg.enabled ? '开' : '关'}　范围：${cfg.scope === 'all' ? '机主的所有会话' : '「🧬 分身」会话'}　超时 ${cfg.timeoutMin} 分钟自动驳回`);
+    console.log('  拦截规则：' + cfg.rules.map((r) => r.name).join('、'));
+    console.log(`  白名单 ${cfg.allow.length} 条　审批提醒推到：${cfg.notify.length ? cfg.notify.join('、') : '（只在会话里弹卡片）'}`);
+    console.log(`  发给他人的推送：一律先审批
+  改配置：~/.myhi/twin/twin.json 的 "gates"：
+    { "enabled": true, "scope": "twin" | "all", "timeoutMin": 10, "notify": ["wecom"],
+      "rules": [{ "name": "部署", "pattern": "deploy\\.sh" }], "allow": ["^psql .* -f sql/weekly_brief\\.sql$"] }
+  试判：myhi twin gate test "git push origin main"`);
+  } else if (sub === 'connectors') {
+    const { loadConnectors, connectorRoots } = await import('../dist/twin-connectors.js');
+    const { connectors, shadowed } = loadConnectors();
+    if (!connectors.length) console.log(`[myhi] 还没有连接器。放在：\n  ${connectorRoots().map((r) => r.dir + '/<名字>/connector.json（' + r.source + '）').join('\n  ')}`);
+    for (const c of connectors) {
+      const qs = Object.entries((c.type === 'http' ? c.endpoints : c.queries) || {});
+      console.log(`  ${c.error ? '✗' : '✓'} ${c.name}${c.title ? '  ' + c.title : ''}　[${c.type || '?'} · ${c.source}${c.adhoc ? ' · 可临时查询' : ''}]`);
+      if (c.error) console.log(`      ⚠ ${c.error}`);
+      for (const [q, d] of qs) console.log(`      - ${q}${d?.desc ? '：' + d.desc : ''}`);
+    }
+    for (const x of shadowed) console.log(`  ○ ${x.name}（${x.source}）被${x.by}的同名连接器盖住，没加载`);
+  } else if (sub === 'query' || sub === 'q') {
+    const { runConnector } = await import('../dist/twin-connectors.js');
+    const name = process.argv[4];
+    const rest = process.argv.slice(5);
+    const opts = { params: {} };
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if (a === '--sql') opts.sql = rest[++i];
+      else if (a === '--path') opts.path = rest[++i];
+      else if (a === '--health') opts.health = true;
+      else if (a === '--param' || a === '-p') { const kv = String(rest[++i] || ''); const k = kv.indexOf('='); if (k > 0) opts.params[kv.slice(0, k)] = kv.slice(k + 1); }
+      else if (!a.startsWith('--') && !opts.query) opts.query = a;
+    }
+    if (!name || (!opts.query && !opts.sql && !opts.path && !opts.health)) {
+      console.log(`用法: myhi twin query <连接器> <查询名> [--param 名=值 …]
+      myhi twin query <连接器> --sql "SELECT …"     临时只读 SQL（连接器开了 adhoc）
+      myhi twin query <连接器> --path /api/…        临时 GET（http 连接器开了 adhoc）
+      myhi twin query <连接器> --health             连通性检查`);
+      process.exit(1);
+    }
+    const r = await runConnector(name, opts);
+    if (r.out) process.stdout.write(r.out.endsWith('\n') ? r.out : r.out + '\n');
+    if (r.truncated) console.error('[myhi] 结果超过 5MB，已截断');
+    if (!r.ok) { console.error(`[myhi] ❌ ${r.err}`); process.exit(1); }
+    if (opts.health) console.error(`[myhi] ✅ ${name} 连通（${r.ms}ms）`);
+    process.exit(0);
+  } else if (sub === 'check') {
+    const { checkRepo } = await import('../dist/twin-connectors.js');
+    const { execFileSync } = await import('child_process');
+    const target = process.argv[4] || process.cwd();
+    let root, files;
+    try {
+      root = execFileSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      // git add -A 会带上的：已跟踪 + 没被忽略的新文件
+      files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean);
+    } catch { console.log(`[myhi] ${target} 不是 git 仓库`); process.exit(2); }
+    const r = checkRepo(root, files);
+    if (!r.findings.length) { console.log(`[myhi] ✅ ${root}${r.isAssets ? '（分身资产仓库）' : ''}：扫了 ${r.scanned} 个文件，没发现分身文件 / 密钥混入`); process.exit(0); }
+    console.log(`[myhi] ⚠ ${root}${r.isAssets ? '（分身资产仓库）' : ''}：发现 ${r.findings.length} 处，提交前请处理（移出仓库或加进 .gitignore）：`);
+    for (const f of r.findings) console.log(`  [${f.level}] ${f.file}　${f.why}`);
+    process.exit(1);
+  } else if (sub === 'runs' || sub === 'log') {
+    const { readRuns } = await import('../dist/twin.js');
+    const runs = readRuns(Number(process.argv[5]) || 20, process.argv[4] && !/^\d+$/.test(process.argv[4]) ? process.argv[4] : null);
+    if (!runs.length) console.log('[myhi] 还没有运行记录');
+    for (const r of runs.reverse()) {
+      console.log(`  ${new Date(r.ts).toLocaleString('zh-CN')}  ${r.task}  ${r.status}${r.durationSec != null ? ' ' + r.durationSec + 's' : ''}${r.note ? '  ' + r.note : ''}`);
+      if (r.file) console.log(`      产出：${r.file}`);
+    }
+  } else {
+    console.log(`用法:
+  myhi twin init [--name 名字]   创建分身目录 ~/.myhi/twin/（已有文件不覆盖）
+  myhi twin status              查看分身状态
+  myhi twin list                列出分身定时任务（下次 / 上次运行）
+  myhi twin add <id> --cron "3 9 * * 1" --prompt "..." [--name 名字] [--cwd 目录] [--model 模型] [--fresh] [--no-catchup] [--timeout 分钟]
+                [--push 通道1,通道2] [--push-on always|ok|error]
+                                添加 / 更新任务（一次性用 --at "2026-12-01T09:00"）；跑完把结果推到这些通道
+  myhi twin channels            列出推送通道（及配置示例）
+  myhi twin push <通道> [内容]  测试推送（交给正在跑的 myhi server 发）
+  myhi twin connectors          列出只读连接器（本机 connectors/ + 资产仓库 assets/connectors/）
+  myhi twin query <连接器> <查询名> [--param 名=值]   取数（也可 --sql "SELECT …" / --health）
+  myhi twin check [目录]        检查 git 仓库里有没有混入分身文件 / 密钥明文（提交前跑）
+  myhi twin gate                查看审批闸门（危险操作先批准再执行）
+  myhi twin gate test "命令"    试判一条命令会不会被拦
+  myhi twin remove <id>         删除任务
+  myhi twin enable|disable <id> 启用 / 停用
+  myhi twin run <id>            立即运行一次（交给正在跑的 myhi server）
+  myhi twin runs [id] [条数]    最近运行记录`);
+  }
+  process.exit(0);
+
 } else if (cmd === 'stop') {
   stopDaemon();
 
@@ -731,6 +937,15 @@ myhi — 基于 Web 的终端共享工具 (${platform})
   myhi user remove <密码>             删除用户
   myhi exclusive on                   开启独占模式（一次只能一个账号）
   myhi exclusive off                  关闭独占模式（多人同时使用，默认）
+
+分身（实验）：
+  myhi twin init [--name 名字]        创建 ~/.myhi/twin/ 跨项目全局记忆（不建 = 行为不变）
+  myhi twin status                    查看分身状态
+  myhi twin list / add / run          分身定时任务（myhi server 常驻执行，错过自动补跑；myhi twin help 看详细）
+  myhi twin channels / push           推送通道（企业微信自建应用 / 本机脚本 / myhi 网页）
+  myhi twin gate [test "命令"]        审批闸门：分身做危险操作前先等你批准
+  myhi twin connectors / query        只读连接器（外部系统取数）
+  myhi twin check                     提交前检查仓库里有没有混入分身文件 / 密钥
 `;
 
   if (!isWin) {

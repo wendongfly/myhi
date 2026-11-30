@@ -48,6 +48,10 @@ function markEnvDirty(reason, cwd = null) {
   }
 }
 import { getProjectGuard, setProjectGuard, upsertEntity, deleteEntity, upsertManyEntities, loadAudit } from './pseudo.js';
+import { TwinScheduler } from './twin-scheduler.js';
+import { gateConfig, gateAppliesTo, matchGate, requestGate, decideGate, listGates, GATE_TOKEN } from './twin-gate.js';
+import { runConnector } from './twin-connectors.js';
+import { isTwinOwner, twinOwnerName, twinDir, requestRun as twinRequestRun, loadTasks as twinLoadTasks } from './twin.js';
 import { listDrafts, loadDrafts, addDraft, updateDraft, removeDraft, syncSessionTitle, rebindDrafts, reorderDrafts, mergeDrafts, unmergeDraft, buildDraftPrompt, draftDisplayText } from './inbox.js';
 import { checkInstall, upgradeStatusFile, npmUpgradeCmd, REGISTRIES, registryName, latestVersion, upgradeCandidates } from '../bin/install-check.js';
 
@@ -1285,6 +1289,105 @@ app.post('/api/sessions', checkAuth, express.json(), sessBodyGuard, (req, res) =
 app.delete('/api/sessions/:id', checkAuth, (req, res) => {
   manager.kill(req.params.id);
   res.status(204).end();
+});
+
+// ── 分身层（~/.myhi/twin/，见 twin.js / twin-scheduler.js）──
+// 分身属于机主本人：主口令登录 / 单用户模式的唯一账号可用；别的账号要在 twin.json users 里点名，多用户下的管理员也不例外
+// myhi-web 推送通道：落进指定会话（定时任务自己的分身会话），没指定就落进「🧬 分身·通知」（第一次用时建，不跑 AI）
+function twinWebNotice({ markdown, sessionId }) {
+  let s = sessionId && manager.get(sessionId);
+  if (!s || typeof s.notice !== 'function') {
+    s = manager.listSessions().find((x) => x.mode === 'agent' && x.title === '🧬 分身·通知' && (x.tags || []).includes('分身') && isTwinOwner(x.owner));
+  }
+  if (!s) {
+    s = manager.createAgent({ title: '🧬 分身·通知', cwd: twinDir(), tags: ['分身'], owner: twinOwnerName(), permissionMode: 'bypassPermissions' });
+  }
+  s.notice(markdown);
+  broadcastSessions();
+  return { ok: true, errcode: 0, raw: 'session ' + s.id };
+}
+const twinScheduler = new TwinScheduler({ manager, broadcastSessions: () => broadcastSessions(), webNotice: twinWebNotice,
+  // 发给他人（非 self）的推送：先过审批闸门
+  gateAsk: (sessionId, info) => twinGateAsk(manager.get(sessionId), info) });
+function twinGuard(req, res, next) {
+  const user = getUserInfo(req.headers.cookie);
+  // 主口令登录的身份名是「管理员」，和它开的会话 owner 一致，isTwinOwner 认它
+  if (user && !isTwinOwner(user.name)) return res.status(403).json({ ok: false, error: '分身只属于机主本人' });
+  next();
+}
+app.get('/api/twin', checkAuth, twinGuard, (req, res) => {
+  res.json({ ok: true, ...twinScheduler.overview(), gates: listGates(), gate: (({ enabled, scope, timeoutMin, notify, rules, allow }) => ({ enabled, scope, timeoutMin, notify, rules: rules.map((r) => r.name), allow: allow.length }))(gateConfig()) });
+});
+app.post('/api/twin/tasks/:id/run', checkAuth, twinGuard, (req, res) => {
+  const id = String(req.params.id || '');
+  if (!twinLoadTasks().tasks.some((t) => t.id === id)) return res.status(404).json({ ok: false, error: '没有这个分身任务' });
+  twinRequestRun(id);
+  setTimeout(() => twinScheduler.tick(), 50);
+  res.json({ ok: true });
+});
+
+// ── 审批闸门（twin-gate.js）──
+// 钩子回调：claude 的 PreToolUse 钩子带本次 server 的令牌来问「这个工具调用能不能做」。不走登录（钩子没有 cookie），只认令牌。
+// 命中规则就挂起这个请求，等机主在会话卡片 / 首页分身面板里批准或驳回（超时驳回）
+async function twinGateNotify(cfg, view) {
+  const chans = cfg.notify || [];
+  if (!chans.length) return;
+  const md = `### 🛡 分身待审批\n> ${view.sessionTitle || ''} · ${view.rule}\n\n\`\`\`\n${String(view.summary).slice(0, 1500)}\n\`\`\`\n\n${cfg.timeoutMin} 分钟内没人批准就自动驳回。打开 myhi 处理。`;
+  for (const ch of chans) {
+    if (ch === 'web') continue;   // 卡片本身就在会话里
+    const r = await twinScheduler.notifySelf(ch, md);
+    if (!r.ok) console.warn(`[gate] 审批提醒推送 ${ch} 失败：${r.error}`);
+  }
+}
+/** 通用：发起一次审批（会话卡片 + 提醒），等结果。工具调用和「发给他人的推送」共用 */
+async function twinGateAsk(sess, { tool, rule, summary, kind }, onId = null) {
+  const cfg = gateConfig();
+  const { id, view, promise } = requestGate({ sessionId: sess?.id || null, sessionTitle: sess?.title || '', tool, rule, summary, kind }, cfg.timeoutMin);
+  if (onId) onId(id);
+  console.log(`[gate] 待审批「${rule}」${sess ? '·' + sess.title : ''}：${String(summary).slice(0, 120)}`);
+  if (sess?.openGate) sess.openGate(view, (approve, by, reason) => decideGate(id, approve, by, reason));
+  broadcastSessions();
+  twinGateNotify(cfg, view).catch(() => {});
+  const r = await promise;
+  sess?.closeGate?.(id, r.approve, r.by, r.reason);
+  console.log(`[gate] 「${rule}」${r.approve ? '已批准' : '已驳回'}（${r.by}${r.reason ? '：' + r.reason : ''}）`);
+  broadcastSessions();
+  return { id, ...r };
+}
+app.post('/api/twin/gate/check', express.json({ limit: '2mb' }), async (req, res) => {
+  if (req.get('x-myhi-gate') !== GATE_TOKEN) return res.status(403).json({ decision: 'deny', reason: '审批闸门令牌不对（多半是 myhi 重启过，这个 AI 进程是旧的）。这个操作已拦截。' });
+  const b = req.body || {};
+  const cfg = gateConfig();
+  if (!cfg.enabled) return res.json({ decision: 'pass' });
+  const sess = manager.get(String(b.sessionId || ''));
+  if (!sess) return res.json({ decision: 'deny', reason: '审批闸门找不到这个会话，操作已拦截。' });
+  if (!gateAppliesTo(sess, cfg)) return res.json({ decision: 'pass' });
+  const m = matchGate(b.tool_name, b.tool_input, cfg);
+  if (!m) return res.json({ decision: 'pass' });
+  let gateId = null, done = false;
+  // 钩子断了（claude 被中断 / 杀掉）：这条审批作废
+  res.on('close', () => { if (!done && gateId) decideGate(gateId, false, '系统', 'AI 进程已不在等待'); });
+  const r = await twinGateAsk(sess, { tool: b.tool_name, rule: m.rule, summary: m.summary, kind: 'tool' }, (id) => { gateId = id; });
+  done = true;
+  if (res.writableEnded || res.destroyed) return;
+  res.json(r.approve
+    ? { decision: 'allow', reason: `已由 ${r.by} 在 myhi 批准` }
+    : { decision: 'deny', reason: `myhi 审批闸门：${r.by === '系统' ? '' : r.by + ' '}驳回了这个「${m.rule}」操作${r.reason ? '（' + r.reason + '）' : ''}。不要换个写法绕过；确实需要的话，在总结里写清楚要做什么、为什么，等主人处理。` });
+});
+app.post('/api/twin/gates/:id', checkAuth, twinGuard, express.json(), (req, res) => {
+  const user = getUserInfo(req.headers.cookie);
+  const r = decideGate(String(req.params.id || ''), !!req.body?.approve, user?.name || '机主', String(req.body?.reason || '').slice(0, 300));
+  res.status(r.ok ? 200 : 409).json(r);
+});
+
+// 连接器连通测试（只跑 health，不返回业务数据）
+app.post('/api/twin/connectors/:name/health', checkAuth, twinGuard, async (req, res) => {
+  const r = await runConnector(String(req.params.name || ''), { health: true });
+  res.json({ ok: !!r.ok, ms: r.ms ?? null, error: r.ok ? null : r.err || '失败' });
+});
+app.post('/api/twin/channels/:name/test', checkAuth, twinGuard, express.json(), async (req, res) => {
+  const r = await twinScheduler.testPush(String(req.params.name || ''), String(req.body?.text || '').slice(0, 8000));
+  res.json({ ok: !!r.ok, errcode: r.errcode ?? null, error: r.error || null });
 });
 
 // 会话体检：列出 agent 会话 + 健康信息（持久化权限模式/大小/图片数）
@@ -4508,7 +4611,10 @@ function showStartupInfo() {
 const _primaryServer = httpsServer || httpServer;
 
 function tryListen() {
+  // 审批闸门钩子回连地址：监听在具体 IP 上就用那个 IP，否则本机回环；协议跟主服务器一致（HTTPS 自签，钩子不校验证书）
+  process.env.MYHI_GATE_URL = `${httpsServer ? 'https' : 'http'}://${!HOST || HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST.includes(':') ? '[' + HOST + ']' : HOST}:${PORT}/api/twin/gate/check`;
   _primaryServer.listen(PORT, HOST);
+  twinScheduler.start();   // 分身定时任务：没建 ~/.myhi/twin/ 时每跳直接返回，零开销
   // 启动时就探测一次 claude 能力（交互通道 / 插话）：会话页一进来就知道能不能显示「⚡ 插话」
   setTimeout(() => { probeInteractive().catch(() => {}); }, 1500);
 }

@@ -1002,6 +1002,7 @@
     <button class="set-link" onclick="closeSettings();openDoctor()">🩺 会话体检 <small>查中毒 / 过大的会话，一键重开</small></button>
     <button class="set-link" onclick="closeSettings();showUsage()">📊 用量 <small>费用 / token 统计</small></button>
     <button class="set-link" onclick="closeSettings();openMigrateAll()">📦 打包全部任务 <small>换电脑时一次带走所有项目，到新 myhi 一次导入</small></button>
+    <button class="set-link" onclick="closeSettings();openTwin()">🧬 分身 <small>跨项目全局记忆 + 常驻定时任务（关掉所有会话也照常跑）</small></button>
   </div>
 
   <!-- 大模型网关（仅管理员；单用户模式的主人就是管理员，不用再去 /admin）-->
@@ -2219,6 +2220,112 @@
     return ov.firstChild;
   }
   const MIG_SKIP_TIP = { '.git': '提交历史（需要的话用 git push / pull 同步）', node_modules: 'npm 依赖（到新电脑执行 npm install）', '.venv': 'Python 虚拟环境（到新电脑重新建）', venv: 'Python 虚拟环境（到新电脑重新建）', upload: '聊天里上传的截图' };
+
+  // ── 🧬 分身（~/.myhi/twin/）：定时任务状态 + 立即运行 + 最近运行。任务用 myhi twin add 配，这里只看和触发 ──
+  const TWIN_ST = { ok: '✅ 完成', error: '❌ 失败', skipped: '⏭ 跳过', running: '⏳ 运行中' };
+  function twinTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso), now = new Date();
+    const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? '今天 ' + hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+  }
+  window.openTwin = async function() {
+    const box = migSheet(`<h3>🧬 分身<button data-mig-close>✕</button></h3><div id="twin-body"><span class="mig-dim">读取中…</span></div>`);
+    const body = box.querySelector('#twin-body');
+    let d;
+    try { const r = await fetch('/api/twin', { cache: 'no-store' }); d = await r.json(); } catch (e) { d = { ok: false, error: e.message }; }
+    if (!box.isConnected) return;
+    if (!d.ok) { body.innerHTML = '<div class="mig-card mig-warn">' + esc(d.error || '读取失败') + '</div>'; return; }
+    if (!d.exists) {
+      body.innerHTML = `<div class="mig-intro">还没有开启分身。分身 = 你个人的跨项目记忆 + 常驻定时任务（myhi 服务在跑就会按时执行，不依赖哪个会话开着；关机错过的会在开机后补跑一次）。</div>
+        <div class="mig-card"><b>在这台电脑的终端里运行</b><div style="margin-top:0.3rem"><code>myhi twin init --name 你的名字</code></div>
+        <div class="mig-dim" style="margin-top:0.4rem">之后把跨项目的记忆写进 <code>~/.myhi/twin/memory/</code>，所有任务都能读到；定时任务用 <code>myhi twin add</code> 添加（<code>myhi twin help</code> 看用法）。</div></div>`;
+      return;
+    }
+    const tasks = (d.tasks || []).map(t => {
+      const st = t.state || {};
+      const status = st.running ? TWIN_ST.running : (TWIN_ST[st.lastStatus] || '');
+      return `<div class="mig-card">
+        <div class="mig-row" style="justify-content:space-between"><b>${t.enabled ? '' : '⏸ '}${esc(t.name)}</b><small>${esc(t.cron ? 'cron ' + t.cron : '一次性')}</small></div>
+        <div class="mig-dim">下次：${twinTime(t.nextRunAt)}　上次：${twinTime(st.lastRunAt)} ${status}</div>
+        ${st.lastNote ? `<div class="mig-dim mig-warn">${esc(st.lastNote)}</div>` : ''}
+        <div class="mig-row" style="margin-top:0.3rem">
+          <button class="set-btn" style="display:inline-block" data-twin-run="${esc(t.id)}" ${st.running ? 'disabled' : ''}>▶ 立即运行</button>
+          ${st.sessionId ? `<button class="set-btn" style="display:inline-block;background:var(--border);color:var(--text)" data-twin-open="${esc(st.sessionId)}">打开会话</button>` : ''}
+        </div></div>`;
+    }).join('');
+    const pushLine = (r) => (r.push || []).length ? `<div class="mig-dim">推送：${r.push.map(p => esc(p.channel) + (p.ok ? ' ✓' : ' ✗')).join('　')}</div>` : '';
+    const runs = (d.runs || []).slice(0, 10).map(r => `<div class="mig-row"><span>${TWIN_ST[r.status] || esc(r.status)}</span><span><b>${esc(r.name || r.task)}</b> <small>${twinTime(r.ts)}${r.durationSec != null ? ' · ' + r.durationSec + 's' : ''}</small>
+      ${r.summary ? `<div class="mig-dim">${esc(r.summary.slice(0, 160))}${r.summary.length > 160 ? '…' : ''}</div>` : r.note ? `<div class="mig-dim">${esc(r.note)}</div>` : ''}${pushLine(r)}</span></div>`).join('');
+    const TWIN_CH = { 'myhi-web': 'myhi 网页', command: '本机脚本', 'wecom-app': '企业微信应用' };
+    const chans = (d.channels || []).map(c => `<div class="mig-row" style="align-items:center;justify-content:space-between">
+      <span style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(c.name)}</b> <small>${esc(TWIN_CH[c.type] || c.type || '?')}${c.self ? '' : ' · 发给他人'}${c.maxBytes ? ' · ≤' + c.maxBytes + ' 字节' : ''}</small>
+        ${c.error ? `<div class="mig-dim mig-warn">${esc(c.error)}</div>` : ''}<div class="mig-dim" data-twin-chres="${esc(c.name)}"></div></span>
+      ${c.error ? '' : `<button class="set-btn" style="display:inline-block;flex-shrink:0;background:var(--border);color:var(--text)" data-twin-test="${esc(c.name)}">测试</button>`}</div>`).join('');
+    const gates = (d.gates || []).map(g => `<div class="mig-card" style="border-color:#d29922">
+        <div class="mig-row" style="justify-content:space-between"><b>🛡 ${esc(g.rule)}</b><small>${esc(g.sessionTitle || '')}</small></div>
+        <pre style="white-space:pre-wrap;word-break:break-all;font-size:0.74rem;margin:0.3rem 0;max-height:9rem;overflow:auto">${esc(g.summary || '')}</pre>
+        <div class="mig-dim">${Math.max(0, Math.ceil((g.deadline - Date.now()) / 60000))} 分钟内不处理自动驳回</div>
+        <div class="mig-row" style="margin-top:0.3rem">
+          <button class="set-btn" style="display:inline-block;background:var(--green,#2ea043)" data-twin-gate="${esc(g.id)}" data-approve="1">✅ 批准</button>
+          <button class="set-btn" style="display:inline-block;background:#d9534f" data-twin-gate="${esc(g.id)}" data-approve="">⛔ 驳回</button>
+        </div></div>`).join('');
+    const conns = (d.connectors || []).map(c => `<div class="mig-row" style="align-items:center;justify-content:space-between">
+      <span style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(c.name)}</b> <small>${esc(c.title || '')} · ${esc(c.source || '')}</small>
+        ${c.error ? `<div class="mig-dim mig-warn">${esc(c.error)}</div>` : `<div class="mig-dim">${c.queries.map(q => esc(q.name)).join('、') || '无具名查询'}${c.adhoc ? ' · 可临时只读查询' : ''}</div>`}
+        <div class="mig-dim" data-twin-connres="${esc(c.name)}"></div></span>
+      ${c.error ? '' : `<button class="set-btn" style="display:inline-block;flex-shrink:0;background:var(--border);color:var(--text)" data-twin-conn="${esc(c.name)}" ><span style="white-space:nowrap">连通测试</span></button>`}</div>`).join('');
+    const gc = d.gate || {};
+    const gateInfo = `<div class="mig-card"><b>审批闸门</b> <small>${gc.enabled ? (gc.scope === 'all' ? '管你所有的会话' : '管「🧬 分身」会话') + ' · 超时 ' + gc.timeoutMin + ' 分钟驳回' : '已关闭'}</small>
+      <div class="mig-dim">拦截：${esc((gc.rules || []).join('、'))}${gc.allow ? ' · 白名单 ' + gc.allow + ' 条' : ''}${(gc.notify || []).length ? ' · 提醒推到 ' + esc(gc.notify.join('、')) : ''}</div>
+      <div class="mig-dim">发给他人的推送也要先批准。规则在 twin.json 的 gates 里改，<code>myhi twin gate test "命令"</code> 可试判</div></div>`;
+    body.innerHTML = gates + (d.enabled ? '' : '<div class="mig-card mig-warn">分身已在 twin.json 里关闭（enabled: false），定时任务不会运行</div>')
+      + ((d.errors || []).length ? `<div class="mig-card mig-warn">scheduled.json 里有写错的任务（已忽略）：<br>${d.errors.map(esc).join('<br>')}</div>` : '')
+      + (tasks || '<div class="mig-card mig-dim">还没有定时任务。在终端运行 <code>myhi twin add</code> 添加（<code>myhi twin help</code> 看用法）</div>')
+      + (runs ? `<div class="mig-card"><b>最近运行</b>${runs}</div>` : '')
+      + `<div class="mig-card"><b>只读连接器</b><div class="mig-dim">本机 <code>~/.myhi/twin/connectors/</code> + 资产仓库 <code>~/.myhi/twin/assets/connectors/</code>；AI 用 <code>myhi twin query</code> 取数</div>${conns || '<div class="mig-dim">还没有连接器</div>'}</div>`
+      + gateInfo
+      + `<div class="mig-card"><b>推送通道</b><div class="mig-dim">在 <code>~/.myhi/twin/twin.json</code> 的 channels 里声明，任务用 <code>--push 通道名</code> 指定（<code>myhi twin channels</code> 看示例）</div>${chans}</div>`;
+    body.onclick = async (e) => {
+      const run = e.target.closest('[data-twin-run]');
+      if (run) {
+        run.disabled = true; run.textContent = '已提交…';
+        try { const r = await (await fetch('/api/twin/tasks/' + encodeURIComponent(run.dataset.twinRun) + '/run', { method: 'POST' })).json(); if (!r.ok) throw new Error(r.error); } catch (err) { run.textContent = '失败：' + err.message; return; }
+        setTimeout(() => { if (box.isConnected) openTwin(); }, 2500);
+        return;
+      }
+      const gb = e.target.closest('[data-twin-gate]');
+      if (gb) {
+        const approve = !!gb.dataset.approve;
+        if (!approve && !confirm('驳回这个操作？AI 会收到「被驳回」并停止这一步')) return;
+        gb.disabled = true;
+        let r; try { r = await (await fetch('/api/twin/gates/' + encodeURIComponent(gb.dataset.twinGate), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approve }) })).json(); } catch (err) { r = { ok: false, error: err.message }; }
+        if (!r.ok) alert(r.error || '操作失败');
+        openTwin();
+        return;
+      }
+      const cb = e.target.closest('[data-twin-conn]');
+      if (cb) {
+        const name = cb.dataset.twinConn, out = body.querySelector(`[data-twin-connres="${CSS.escape(name)}"]`);
+        cb.disabled = true; if (out) out.textContent = '连接中…';
+        let r; try { r = await (await fetch('/api/twin/connectors/' + encodeURIComponent(name) + '/health', { method: 'POST' })).json(); } catch (err) { r = { ok: false, error: err.message }; }
+        cb.disabled = false;
+        if (out) { out.textContent = r.ok ? `✓ 连通（${r.ms}ms）` : '✗ ' + (r.error || '失败'); out.classList.toggle('mig-warn', !r.ok); }
+        return;
+      }
+      const test = e.target.closest('[data-twin-test]');
+      if (test) {
+        const name = test.dataset.twinTest, out = body.querySelector(`[data-twin-chres="${CSS.escape(name)}"]`);
+        test.disabled = true; if (out) out.textContent = '发送中…';
+        let r; try { r = await (await fetch('/api/twin/channels/' + encodeURIComponent(name) + '/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json(); } catch (err) { r = { ok: false, error: err.message }; }
+        test.disabled = false;
+        if (out) { out.textContent = r.ok ? '✓ 已发出' + (name === 'web' ? '（看任务列表里的「🧬 分身·通知」）' : '，去收件端确认一下') : '✗ ' + (r.error || '失败'); out.classList.toggle('mig-warn', !r.ok); }
+        return;
+      }
+      const open = e.target.closest('[data-twin-open]');
+      if (open) { document.getElementById('mig-ov')?.remove(); openSession(open.dataset.twinOpen); }
+    };
+  };
 
   window.openMigrateExport = async function(id) {
     const s = _allSessions.find(x => x.id === id) || {};

@@ -9,6 +9,9 @@ import { applySecretsToEnv, buildRedactor, redactDeep } from './secrets.js';
 import { buildPseudonymizer, loadMap, saveMap, appendAudit, adoptKey, dropMap } from './pseudo.js';
 import { nextAutoSendDraft, removeDraft, buildDraftPrompt, draftDisplayText } from './inbox.js';
 import { sceneModel, modelSeesImages, describeImage, visionBacklog } from './models.js';
+import { twinMemoryPrompt } from './twin.js';
+import { gateAppliesTo, gateSettingsArgs, GATE_TOKEN } from './twin-gate.js';
+import { connectorsPrompt } from './twin-connectors.js';
 
 // ---------------------------------------------------------------------------
 // findClaude – locate the claude CLI binary
@@ -332,6 +335,15 @@ export function buildBaseClaudeEnv() {
  * --settings 只对 myhi 拉起的 claude 生效，不改 ~/.claude/settings.json，终端里直接用 claude 不受影响。
  * key 同时写 API_KEY 和 AUTH_TOKEN：免得 settings.json 里另一个 AUTH_TOKEN 被一起带上。文件 600，和 gateway.json 同级。
  */
+/** myhi 配的网关要压给 claude 的 env（没配返回 null）：分身闸门的 settings 文件要把它合并进去（同一个 --settings） */
+export function gatewayEnv() {
+  try {
+    const cfg = JSON.parse(readFileSync(join(homedir(), '.myhi', 'gateway.json'), 'utf8').replace(/^\uFEFF/, ''));
+    if (!cfg.baseUrl || !cfg.apiKey) return null;
+    return { ANTHROPIC_BASE_URL: cfg.baseUrl, ANTHROPIC_API_KEY: cfg.apiKey, ANTHROPIC_AUTH_TOKEN: cfg.apiKey };
+  } catch { return null; }
+}
+
 export function gatewaySettingsArgs() {
   try {
     const dir = join(homedir(), '.myhi');
@@ -509,6 +521,14 @@ export class AgentSession extends EventEmitter {
     // AI/命令用 $NAME（或 $MYHI_SECRET_NAME 取证书路径）引用，密钥值不进会话。见 secrets.js。
     try { applySecretsToEnv(env, this.cwd); } catch {}
 
+    // 审批闸门钩子要回连 myhi：地址 + 本次 server 的令牌 + 会话 id（钩子从 claude 继承这些环境变量）
+    if (process.env.MYHI_GATE_URL) {
+      try {
+        if (gateAppliesTo(this)) { env.MYHI_GATE_URL = process.env.MYHI_GATE_URL; env.MYHI_GATE_TOKEN = GATE_TOKEN; env.MYHI_SESSION_ID = this.id; }
+        else { delete env.MYHI_GATE_URL; delete env.MYHI_GATE_TOKEN; }
+      } catch {}
+    }
+
     // 场景模型（同一网关 + token）：子代理、后台小任务各用各的。Claude Code 的轻量模型位就是 haiku 别名，
     // 后台标题 / 摘要等走它；老名字 ANTHROPIC_SMALL_FAST_MODEL 一并设上，兼容旧版 claude
     // 计划场景：opusplan = 计划阶段用 opus 位、执行阶段用 sonnet 位 → 两个位分别填计划模型和主任务模型。
@@ -635,7 +655,13 @@ export class AgentSession extends EventEmitter {
     this._injectable = _replayCap;
     if (_replayCap) args.push('--replay-user-messages');
     const modePrompt = mode === 'plan' ? planModePrompt(interactive) : EXEC_MODE_PROMPT + (interactive ? '\n' + ASK_PROMPT : '');
-    const sysPrompt = MYHI_SYSTEM_PROMPT.replace('{{MODE}}', modePrompt) + (process.platform === 'win32' ? '\n' + MYHI_WIN_ENCODING_PROMPT : '');
+    // 分身全局记忆（~/.myhi/twin/，见 twin.js）：没建分身目录 / 不是机主会话 → 空串，行为同现状
+    let twinPrompt = '';
+    try { twinPrompt = twinMemoryPrompt(this.owner); } catch (e) { console.warn('[twin] 读取分身记忆失败:', e.message); }
+    // 有分身记忆（= 机主会话）才告诉 AI 有哪些只读连接器
+    if (twinPrompt) { try { const cp = connectorsPrompt(); if (cp) twinPrompt += '\n' + cp; } catch {} }
+    const sysPrompt = MYHI_SYSTEM_PROMPT.replace('{{MODE}}', modePrompt) + (process.platform === 'win32' ? '\n' + MYHI_WIN_ENCODING_PROMPT : '')
+      + (twinPrompt ? '\n' + twinPrompt : '');
     args.push('--append-system-prompt', sysPrompt.replace(/\s*\n\s*/g, ' ').trim());
 
     // 归一化后 mode 必为 bypassPermissions / plan / acceptEdits 之一；不再有会落到
@@ -690,7 +716,12 @@ export class AgentSession extends EventEmitter {
     if (model) {
       args.push('--model', model);
     }
-    args.push(...gatewaySettingsArgs());   // myhi 配的网关压过 ~/.claude/settings.json（见 gatewaySettingsArgs）
+    // 分身审批闸门（twin-gate.js）：受管会话的 settings 里多一个 PreToolUse 钩子（网关 env 合并进同一个文件）
+    let gated = false;
+    try { gated = gateAppliesTo(this) && !!process.env.MYHI_GATE_URL; } catch (e) { console.warn('[gate] 判断闸门失败:', e.message); }
+    this._gated = gated;
+    if (gated) args.push(...gateSettingsArgs(gatewayEnv()));
+    else args.push(...gatewaySettingsArgs());   // myhi 配的网关压过 ~/.claude/settings.json（见 gatewaySettingsArgs）
 
     if (this.claudeSessionId) {
       // Claude Code 会自动清理 30 天以上没用的对话记录（cleanupPeriodDays）：记录没了还 --resume
@@ -1122,6 +1153,9 @@ export class AgentSession extends EventEmitter {
 
   _handleMessage(msg) {
     const hadSessionId = !!this.claudeSessionId;
+    // 原始消息旁路（过滤 / 脱敏之前）：分身调度器靠它看后台任务的完成通知（<task-notification> 会被当回显吞掉，见 twin-scheduler.js）。
+    // 只在有人监听时才发，平时零开销；监听方不得把内容落盘 / 外发
+    if (this.listenerCount('agent:raw')) { try { this.emit('agent:raw', msg); } catch {} }
 
     // 停摆看门狗：收到任何消息即刷新活跃时间；并判断当前是在等工具还是在等模型
     this._lastActivityAt = Date.now();
@@ -1653,10 +1687,41 @@ export class AgentSession extends EventEmitter {
     this.emit('agent:interaction', p.view);
   }
 
-  // decision：ask → { answers: { 问题: 答案 } } 或 { skip: true }；plan → { approve: true } 或 { approve: false, feedback }
+  /**
+   * 分身审批闸门的卡片（kind=gate）：和提问 / 方案审批同一套界面通道（刷新 / 换设备补发、先答先算）。
+   * 决定权在 twin-gate.js 的登记表；这里只是展示 + 收集决定，onDecide(approve, by, reason) 交回去。
+   */
+  openGate(gate, onDecide) {
+    if (!this._interactions) this._interactions = new Map();
+    const p = { id: gate.id, kind: 'gate', onDecide };
+    p.view = { id: gate.id, kind: 'gate', at: Date.now(), deadline: gate.deadline,
+      gate: { tool: gate.tool, rule: gate.rule, kind: gate.kind || 'tool', summary: redactDeep(gate.summary, this._redactor) } };
+    this._interactions.set(p.id, p);   // 不设本地定时器：超时由登记表统一处理，再经 closeGate 关掉卡片
+    this.emit('agent:interaction', p.view);
+    this.notice(gate.kind === 'push'
+      ? `🛡 审批闸门：分身要「${gate.rule}」，等你批准后才发出`
+      : `🛡 审批闸门：AI 要执行「${gate.rule}」类操作，已暂停等你批准 —— ${String(p.view.gate.summary).slice(0, 200)}`);
+  }
+  /** 别处（首页面板 / 超时 / 中断）已经做了决定：关掉卡片、记一笔 */
+  closeGate(id, approve, by, reason = '') {
+    const p = this._interactions?.get(id);
+    if (!p || p.kind !== 'gate') return;
+    this._interactions.delete(id);
+    this.emit('agent:interaction-closed', { id, kind: 'gate' });
+    const msg = approve ? `✅ ${by} 批准了：${p.view.gate.rule}` : `⛔ ${by === '系统' ? '' : by + ' '}驳回了：${p.view.gate.rule}${reason ? '（' + reason + '）' : ''}`;
+    this._history.push({ type: 'system', subtype: 'info', message: msg, timestamp: Date.now() });
+    this.emit('agent:message', { type: 'system', subtype: 'info', message: msg });
+  }
+
+  // decision：ask → { answers: { 问题: 答案 } } 或 { skip: true }；plan → { approve: true } 或 { approve: false, feedback }；gate → { approve, feedback }
   respondInteraction(id, decision = {}, by = '') {
     const p = this._interactions?.get(id);
     if (!p) return { ok: false, error: '这个提问已经处理过了' };
+    if (p.kind === 'gate') {
+      // 交回登记表做决定；它 resolve 后会调 closeGate 关卡片、记一笔
+      p.onDecide(!!decision.approve, by, String(decision.feedback || '').trim());
+      return { ok: true };
+    }
     clearTimeout(p.timer);
     this._interactions.delete(id);
     // 用户写的内容进模型前同样走隐私护栏（真名 → 占位符）
@@ -1701,7 +1766,9 @@ export class AgentSession extends EventEmitter {
   // 中断 / 重置 / 杀进程时：claude 那边的等待已随之取消，这里收尾、通知界面关掉弹窗
   _dropInteractions() {
     if (!this._interactions?.size) return;
-    for (const p of this._interactions.values()) {
+    for (const p of [...this._interactions.values()]) {
+      // 闸门：claude 那边的钩子随进程没了，登记表里这条也按驳回收掉（别留一张批了也没用的卡）
+      if (p.kind === 'gate') { try { p.onDecide(false, '系统', '会话被中断 / 重开'); } catch {} this.emit('agent:interaction-closed', { id: p.id, kind: 'gate' }); continue; }
       clearTimeout(p.timer);
       this.emit('agent:interaction-closed', { id: p.id, kind: p.kind });
     }
@@ -2122,6 +2189,15 @@ export class AgentSession extends EventEmitter {
       if (line) return line.slice(0, 80);
     }
     return '';
+  }
+
+  /** 外部（分身调度 / 推送通道）往会话里落一条通知：进历史（重开页面还在）、广播、刷新活跃时间让首页卡片亮「新完成」 */
+  notice(message, extra = {}) {
+    const m = { type: 'system', subtype: 'info', message: String(message || ''), ...extra };
+    this._history.push({ ...m, timestamp: Date.now() });
+    this._lastActivityAt = Date.now();
+    this.emit('agent:message', m);
+    this.emit('settings-changed');   // 落盘 lastActivityAt，重启后未读状态还在
   }
 
   /** 环境 / 启动参数变了（密钥、网关、场景模型）：下一条消息前用新设置重启 AI 进程。进程没在跑就不用管（下次启动自然是新的） */

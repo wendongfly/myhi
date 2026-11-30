@@ -2,6 +2,20 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.234 — 分身层（myhi-twin）M1–M5 / Twin layer M1–M5
+
+把 myhi 从远程终端工具升级为个人数字分身（RFC 0001）。**默认关闭**：没有 `~/.myhi/twin/` 时行为与原来完全一致。公司/业务连接器、推送脚本放私有仓库，不进本仓（开源边界）。
+
+- **M1 跨项目全局记忆**（`src/twin.js`）：`myhi twin init` 建 `~/.myhi/twin/{twin.json,memory,ledger}`；每次拉起 claude 把全局 `MEMORY.md` 索引（≤1500 字）+ 写入路由规则拼进系统提示；只对机主会话生效（主口令 / 单用户唯一账号 / twin.json 点名）。
+- **M2 常驻调度**（`src/twin-scheduler.js`）：server 每 15 秒读 `scheduled.json`（cron / 一次性 at），到点交给专属「🧬 分身·名字」会话执行；错过补最近一次、防重复、重启记中断；跟踪后台任务等 `task_notification` 回报才收尾；产出落 `runs/`；CLI `myhi twin list/add/remove/run/runs`。
+- **M3 推送通道**（`src/twin-channels.js`）：`command`（本机脚本）/ `wecom-app`（企微自建应用，secret 只存密钥库名）/ 内置 `web`（会话亮「新完成」）；任务 `--push` 跑完推送、按上限截断、密钥脱敏。
+- **M4 审批闸门**（`src/twin-gate.js`）：claude 启动注入 PreToolUse 钩子，命中删除 / git push / 发布 / 写库 / 停服务 / 对外发消息等规则就挂起，会话与首页弹「批准/驳回」卡片，超时（默认 10 分钟）与失联一律驳回；发给他人的推送也先审批。
+- **M5 只读连接器**（`src/twin-connectors.js`）：连接器须声明 `readonly:true`；SQL 三道防线（声明 → 静态检查写语句/危险函数 → `BEGIN READ ONLY` 数据库层兜底）；参数白名单绑定；审计 `connector-audit.jsonl`；`myhi twin query` 取数、`myhi twin check` 扫不该入库的文件。
+
+验证均为临时 HOME + 独立端口 + 真实 claude（记忆注入/补跑/防重复/企微 token 重取/审批拦删库/只读事务拒写等）。未做：M6 云端门面。**需重启 server**。改：`src/twin*.js`（新 7 个）`src/agent.js` `src/server.js` `bin/myhi.js` `public/*.html` `CLAUDE.md`
+
+Twin layer: global cross-project memory, resident scheduler with push channels, approval gate for dangerous actions, read-only connectors. Off by default.
+
 ## 1.3.233 — 会话里只读打开 ~/.claude 下的文档 / Read-only docs under ~/.claude
 
 - **链接**：AI 回复里 `~/.claude/...` 路径的 `~` 并进可点击的文件链接（以前只认会话目录里的相对路径，点了报「路径越界」）。
