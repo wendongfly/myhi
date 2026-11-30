@@ -6,7 +6,7 @@ import { createServer, request as httpRequest } from 'http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'https';
 import { Server } from 'socket.io';
 import { fileURLToPath } from 'url';
-import { dirname, join, resolve, normalize, sep, isAbsolute, extname } from 'path';
+import { dirname, join, resolve, normalize, sep, isAbsolute, extname, relative } from 'path';
 import { createRequire } from 'module';
 import { randomBytes, createHash } from 'crypto';
 import {
@@ -1820,9 +1820,40 @@ function findBySuffix(cwd, rel) {
   return hits[0].name;
 }
 
+// 会话目录外、但在 ~/.claude 下的文档（AI 写的计划 / RFC / 全局记忆等，回复里常给出 ~/.claude/x/y.md）：
+// 只读预览，仅管理员，仅 md / txt —— settings.json、.credentials.json 等可能含密钥的一律不放
+const CLAUDE_HOME_VIEW_EXT = /\.(md|markdown|txt)$/i;
+function claudeHomeViewTarget(raw) {
+  let p = String(raw || '').trim();
+  if (/^~[\\/]/.test(p)) p = join(homedir(), p.slice(2));
+  if (!p || !isAbsolute(p) || !CLAUDE_HOME_VIEW_EXT.test(p)) return null;
+  const base = join(homedir(), '.claude');
+  const rel = relative(base, resolve(p));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  return safePath(base, rel);
+}
+
 app.get('/api/files/:sessionId/content', checkAuth, (req, res) => {
   const session = manager.get(req.params.sessionId);
   if (!session) return res.status(404).json({ error: '会话不存在' });
+  const raw = String(req.query.path || '');
+  if (/^~[\\/]/.test(raw) || isAbsolute(raw)) {
+    const abs = claudeHomeViewTarget(raw);
+    const cwdRel = relative(resolve(session.cwd), resolve(raw.startsWith('~') ? join(homedir(), raw.slice(2)) : raw));
+    const outside = !cwdRel || cwdRel.startsWith('..') || isAbsolute(cwdRel);
+    if (abs && outside) {
+      const u = getUserInfo(req.headers.cookie);
+      if (u && u.role !== 'admin') return res.status(403).json({ error: '~/.claude 下的文件只有管理员能查看' });
+      let st;
+      try { st = statSync(abs); } catch { return res.status(404).json({ error: '文件不存在' }); }
+      if (!st.isFile()) return res.status(400).json({ error: '不是文件' });
+      if (st.size > EDIT_MAX_BYTES) return res.status(413).json({ error: '文件超过 2MB' });
+      let buf;
+      try { buf = readFileSync(abs); } catch (err) { return res.status(500).json({ error: '读取失败: ' + (err.code || err.message) }); }
+      if (looksBinary(buf)) return res.status(415).json({ error: '二进制文件' });
+      return res.json({ ok: true, path: abs, name: abs.split(/[\\/]/).pop(), content: buf.toString('utf8'), mtime: st.mtimeMs, size: st.size, md: /\.(md|markdown)$/i.test(abs), readonly: true });
+    }
+  }
   let t = editableTarget(session, req.query.path);
   if (t.error) return res.status(t.code).json({ error: t.error });
   if (!existsSync(t.target) && !isAbsolute(t.rel)) {

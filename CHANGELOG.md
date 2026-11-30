@@ -2,6 +2,14 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.233 — 会话里只读打开 ~/.claude 下的文档 / Read-only docs under ~/.claude
+
+- **链接**：AI 回复里 `~/.claude/...` 路径的 `~` 并进可点击的文件链接（以前只认会话目录里的相对路径，点了报「路径越界」）。
+- **服务端**：`GET /api/files/:id/content` 对会话目录外、且在 `~/.claude` 下的 `.md/.markdown/.txt` 走只读通道（限定 `~/.claude` 子树 + `safePath` 防符号链接逃逸）；仅管理员；`settings.json`、`.credentials.json` 等非文档一律不放。
+- **前端**：只读打开时隐藏编辑/保存；403 时提示「目录外只能看 ~/.claude 下的 md / txt」。**需重启 server**。
+
+Read-only viewing of markdown/text files under ~/.claude linked in AI replies (plans, RFCs, global memory). Admin only, document types only, symlink-escape protected.
+
 ## 1.3.232 — 安装器避开 root 坑、草稿默认自动发送 / Installer root handling, auto-send drafts
 
 - **Linux 安装器用 root 直接运行时，自动改用普通用户（默认 `myhi`）运行服务**：Claude Code 不允许 root 身份使用无人值守模式，服务以 root 运行时网页能打开、一发消息 AI 就退出。已有的 `/root/.myhi` 数据会迁过去，目录还在 `/root` 下的旧任务会列出来提示修改。可用 `MYHI_USER` 指定用户名，`MYHI_ALLOW_ROOT=1` 坚持用 root（AI 不可用）。用 sudo 或 WSL 安装器运行时行为不变。
