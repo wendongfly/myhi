@@ -2,6 +2,12 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.236 — 会议纪要识别失败可直接重试 / Retry minutes transcription
+
+- 识别失败 / 取消且还没有逐字稿时，失败原因后直接给「重新识别」按钮 + 说明卡片（录音已保存、无需重传、可填发言人数），用原录音从第二步重来；有逐字稿时走原有「重新识别 / 重新整理」。**需重启 server**。改：`src/minutes.js` `public/minutes.html`
+
+When transcription fails or is cancelled before any transcript exists, a retry button now appears right at the failure message — the recording is kept, no re-upload needed.
+
 ## 1.3.235 — 分身网页开启与管理 + 按角色引导 / Twin web admin & role onboarding
 
 - **网页管理**：首页 设置 → 工具 → 🧬 分身，分页 概览 / 记忆 / 定时任务 / 推送通道 / 审批闸门 / 资产仓库——命令行能做的网页都能做。记忆增删改（自动维护 MEMORY.md 索引）；定时任务表单（每天/工作日/每周几/每月几号/间隔/只跑一次/自定义 cron 互转）；推送通道表单（企微 Secret 只选密钥库名，不收明文）；审批闸门（开关/范围/超时/提醒通道/规则/白名单/试一试）；资产仓库一键克隆/拉取（token 只拼进单条 git 命令、不落配置、输出抹掉）。新 `src/twin-admin.js`，接口 `/api/twin/*` 全部仅机主可用；面板拆到 `public/lib/twin.js`。

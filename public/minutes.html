@@ -371,6 +371,14 @@
           <span class="hint" style="margin:0 0 0 auto">模型：${esc(CFG?.model || 'Claude Code 默认')}</span></div>
         <div class="hint">发言人区分得不对？<a style="cursor:pointer" onclick="retrans()">指定人数重新识别</a>（逐字稿会重新生成，已整理的纪要保留）</div></div>`;
     }
+    // 识别失败 / 取消、还没有逐字稿：录音已经存着，直接重新识别，不用再上传（以前这里没有入口，只能重传）
+    if (!ready && !asrBusy && (job.status === 'error' || job.status === 'cancelled')) {
+      card = `<div class="card" id="retry-card" style="margin-top:0.6rem;background:var(--bg)"><b>② 识别没完成</b>
+        <div class="hint" style="margin:0.3rem 0">${job.status === 'cancelled' ? '识别已取消。' : '<span class="err">' + esc(job.error || '识别失败') + '</span><br>'}录音已经保存，<b>不用重新上传</b>：语音服务恢复后直接重新识别即可。</div>
+        <div class="lbl2">发言人数<small>可选，填了区分更准；留空自动判断</small></div>
+        <input type="text" id="r-spk" inputmode="numeric" maxlength="2" value="${esc(job.spkNum || '')}" placeholder="例如 4" style="max-width:8rem">
+        <div class="acts" style="margin:0.6rem 0 0"><button class="btn pri" id="r-go" onclick="retryAsr()">重新识别</button></div></div>`;
+    }
     const tabs = `<div class="tabs"><button class="${TAB === 'minutes' ? 'on' : ''}" onclick="setTab('minutes')">纪要${doneN ? '（' + doneN + ' 版）' : ''}</button><button class="${TAB === 'tr' ? 'on' : ''}" onclick="setTab('tr')">逐字稿${job.segments?.length ? '（' + job.segments.length + ' 段）' : ''}</button></div>`;
     let pane = '';
     if (TAB === 'minutes') {
@@ -403,7 +411,7 @@
         ${asrBusy ? '<button class="btn" style="margin-left:auto" onclick="cancelJob()">取消识别</button>' : ''}</div>
       <div class="steps"><span class="step ${st('up')}">① 上传</span>›<span class="step ${st('asr')}">② 识别${asrBusy && job.progress ? ' ' + Math.round(job.progress * 100) + '%' : ''}</span>›<span class="step ${st('ai')}">③ 整理纪要${doneN ? '（' + doneN + ' 版）' : ''}</span>
         ${busy ? `<span class="hint" style="margin:0">${esc(job.stage || '')}</span>` : ''}</div>
-      ${job.status === 'error' ? `<div class="hint err">${esc(job.error || '')}</div>` : ''}
+      ${job.status === 'error' ? `<div class="hint err">${esc(job.error || '')}${!job.segments?.length ? ' <button class="btn pri" style="margin-left:0.4rem;padding:0.15rem 0.6rem;font-size:0.78rem" onclick="retryAsr()">重新识别</button>' : ''}</div>` : ''}
       ${(job.notes || []).map((n) => `<div class="hint warn">${esc(n)}</div>`).join('')}
       <div id="player"><span id="pl-slot"></span><div id="pl-err" class="hint warn" style="display:none;margin:0"></div><small>原录音，可边听边对照${job.segments?.some((s) => s.start != null) ? '；在「逐字稿」里点任意一段从那里开始播放 <label style="white-space:nowrap"><input type="checkbox" id="follow" checked> 播放时跟随滚动</label>' : ''}</small></div>
       ${card}${tabs}${pane}`;
@@ -478,6 +486,15 @@
     if (!confirm('重新识别会替换现在的逐字稿和发言人（已整理的纪要保留）。确定？')) return;
     const d = await post('/retranscribe', { spkNum: n.trim() });
     if (!d.ok) return alert(d.error);
+    DRAFT = null; TAB = 'tr'; showJob(d.job); loadHistory();
+  };
+  // 识别失败后重试：用已上传的录音，不替换任何东西（还没有逐字稿），所以不用二次确认
+  window.retryAsr = async () => {
+    const n = ($('r-spk')?.value || '').trim();
+    if (n && !/^\d{1,2}$/.test(n)) return alert('发言人数请填 1～20 的数字，或留空');
+    const btn = $('r-go'); if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+    const d = await post('/retranscribe', { spkNum: n });
+    if (!d.ok) { if (btn) { btn.disabled = false; btn.textContent = '重新识别'; } return alert(d.error); }
     DRAFT = null; TAB = 'tr'; showJob(d.job); loadHistory();
   };
   window.saveEdit = async () => {

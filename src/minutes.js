@@ -71,6 +71,7 @@ function postAudio(url, path, ext, timeout, fields = {}) {
   });
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SUBMIT_IDLE_MS = Number(process.env.MYHI_ASR_SUBMIT_IDLE_MS) || 10 * 60_000;
 
 // ── 任务 ────────────────────────────────────────────────────────────────────
 const _jobs = new Map();
@@ -148,6 +149,7 @@ async function run(job) {
 /** 重新识别（如指定发言人数让区分更准）：清掉逐字稿 / 发言人重来；已生成的纪要版本保留（各自是当时的快照） */
 export function retranscribe(job, { spkNum } = {}) {
   if (isBusy(job)) throw new Error('还在处理中，稍等');
+  if (!job.audio?.file || !existsSync(join(jobDir(job), job.audio.file))) throw new Error('原录音文件已经不在了（可能被清理），只能重新上传');
   job.spkNum = Math.max(0, Math.min(20, parseInt(spkNum, 10) || 0)) || null;
   Object.assign(job, { status: 'transcribing', progress: 0, stage: '提交给语音服务…', mode: null, segments: [], speakers: {}, duration: 0, error: null, cancelled: false });
   job.notes = (job.notes || []).filter((n) => !n.startsWith('语音服务没有返回发言人信息'));
@@ -161,7 +163,9 @@ async function transcribe(job) {
   for (const base of asrUrls()) {
     try {
       // ① 会议接口：异步任务，区分发言人
-      const sub = await postAudio(base + '/meeting/jobs', path, ext, 30 * 60_000);
+      // 提交只是收下录音、发回任务号：超时按「连接上多久没有任何数据往来」算（上传途中一直有数据，不会误判），
+      // 卡住 10 分钟就当它没响应——以前设 30 分钟，语音服务挂了要干等半小时才报错
+      const sub = await postAudio(base + '/meeting/jobs', path, ext, SUBMIT_IDLE_MS);
       if (sub.status === 404 || sub.status === 405) {
         // ② 没有异步会议接口：同步 /transcribe，带 diarize=true 让支持的服务区分发言人
         //    （如自建的 SenseVoice + cam++，见 docs/asr/sensevoice_server.py：返回 segments[{text, start, end(毫秒), spk}]）；不支持的服务会忽略这个字段，只给整段 text
@@ -422,12 +426,27 @@ function normalize(job) {
   return job;
 }
 
+/**
+ * 从磁盘读进来的任务还标着「识别中 / 整理中」：在内存里跑它的那个进程已经没了（myhi 重启 / 升级过），
+ * 不改的话它永远卡在处理中——重新识别会被「还在处理中」挡住，只能重新上传。改成「被中断」，页面上可以直接重试
+ */
+function recoverInterrupted(job) {
+  if (!job) return job;
+  if (job.status === 'transcribing') {
+    job.status = 'error'; job.stage = ''; job.progress = 0;
+    job.error = '识别被中断了（myhi 重启过），录音还在，点「重新识别」继续';
+  }
+  if (job.status === 'summarizing') { job.status = 'done'; job.stage = ''; }
+  for (const v of job.versions || []) if (v.status === 'running') { v.status = 'error'; v.stage = ''; v.error = '整理被中断了（myhi 重启过），可以重试'; }
+  return job;
+}
+
 export function getJob(id) {
   if (_jobs.has(id)) return _jobs.get(id);
   if (!/^[\w-]+$/.test(id)) return null;
   for (const d of safeList(root())) {
     const p = join(root(), d, id, 'job.json');
-    if (existsSync(p)) { try { const j = normalize(JSON.parse(readFileSync(p, 'utf8'))); _jobs.set(id, j); return j; } catch {} }
+    if (existsSync(p)) { try { const j = recoverInterrupted(normalize(JSON.parse(readFileSync(p, 'utf8')))); _jobs.set(id, j); return j; } catch {} }
   }
   return null;
 }
@@ -435,9 +454,11 @@ const safeList = (dir) => { try { return readdirSync(dir).sort().reverse(); } ca
 export function listJobs({ owner = null, all = false, limit = 40 } = {}) {
   const out = [];
   for (const d of safeList(root())) for (const id of safeList(join(root(), d))) {
-    const j = _jobs.get(id) || (() => { try { return JSON.parse(readFileSync(join(root(), d, id, 'job.json'), 'utf8')); } catch { return null; } })();
+    const cached = _jobs.get(id);
+    const j = cached || (() => { try { return JSON.parse(readFileSync(join(root(), d, id, 'job.json'), 'utf8')); } catch { return null; } })();
     if (!j || (!all && j.owner !== owner)) continue;
     normalize(j);
+    if (!cached) recoverInterrupted(j);
     out.push({ id: j.id, title: j.title, meetingDate: j.meetingDate, createdAt: j.createdAt, status: j.status, duration: j.duration, speakers: Object.keys(j.speakers || {}).length, versions: (j.versions || []).filter((x) => x.status === 'done').length });
     if (out.length >= limit) return out;
   }
