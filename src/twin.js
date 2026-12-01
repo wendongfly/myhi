@@ -59,7 +59,7 @@ const MAIN_PW_NAME = '管理员';   // 主口令 / 启动 token 登录时 server
  *   多用户时别的账号一律不行——分身记忆里有管理台账 / 人事判断，不能漏进同事的会话。
  */
 export function isTwinOwner(owner, conf = loadTwinConfig()) {
-  if (!conf) return false;
+  conf = conf || {};   // 还没建分身也要能判断「是不是机主」（网页上一键开启要用）；是否启用由 twinAllowed 另判
   const accounts = accountNames();
   if (!owner) return true;
   if (owner === MAIN_PW_NAME && !accounts.includes(MAIN_PW_NAME)) return true;
@@ -362,4 +362,17 @@ export function requestPush(channel, text) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   writeFileSync(join(pushDir, id + '.req.json'), JSON.stringify({ channel, text }), { mode: 0o600 });
   return join(pushDir, id + '.res.json');
+}
+
+/** 改 twin.json：mutator 拿到当前配置（原样，保留用户手写的其它字段）就地修改；原子写 */
+export function updateTwinConfig(mutator) {
+  const p = twinPaths();
+  if (!existsSync(p.dir)) throw new Error('还没有开启分身');
+  let conf = {};
+  try { conf = JSON.parse(readFileSync(p.conf, 'utf8').replace(/^\uFEFF/, '')) || {}; } catch {}
+  mutator(conf);
+  const tmp = p.conf + '.tmp';
+  writeFileSync(tmp, JSON.stringify(conf, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, p.conf);
+  return conf;
 }

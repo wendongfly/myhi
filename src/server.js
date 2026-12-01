@@ -51,7 +51,9 @@ import { getProjectGuard, setProjectGuard, upsertEntity, deleteEntity, upsertMan
 import { TwinScheduler } from './twin-scheduler.js';
 import { gateConfig, gateAppliesTo, matchGate, requestGate, decideGate, listGates, GATE_TOKEN } from './twin-gate.js';
 import { runConnector } from './twin-connectors.js';
-import { isTwinOwner, twinOwnerName, twinDir, requestRun as twinRequestRun, loadTasks as twinLoadTasks } from './twin.js';
+import * as twinAdmin from './twin-admin.js';
+import { listTemplates as twinTemplates } from './twin-templates.js';
+import { isTwinOwner, twinOwnerName, twinDir, initTwin, loadTwinConfig, updateTwinConfig, requestRun as twinRequestRun, loadTasks as twinLoadTasks } from './twin.js';
 import { listDrafts, loadDrafts, addDraft, updateDraft, removeDraft, syncSessionTitle, rebindDrafts, reorderDrafts, mergeDrafts, unmergeDraft, buildDraftPrompt, draftDisplayText } from './inbox.js';
 import { checkInstall, upgradeStatusFile, npmUpgradeCmd, REGISTRIES, registryName, latestVersion, upgradeCandidates } from '../bin/install-check.js';
 
@@ -1315,9 +1317,57 @@ function twinGuard(req, res, next) {
   if (user && !isTwinOwner(user.name)) return res.status(403).json({ ok: false, error: '分身只属于机主本人' });
   next();
 }
-app.get('/api/twin', checkAuth, twinGuard, (req, res) => {
-  res.json({ ok: true, ...twinScheduler.overview(), gates: listGates(), gate: (({ enabled, scope, timeoutMin, notify, rules, allow }) => ({ enabled, scope, timeoutMin, notify, rules: rules.map((r) => r.name), allow: allow.length }))(gateConfig()) });
+app.get('/api/twin', checkAuth, twinGuard, async (req, res) => {
+  const conf = loadTwinConfig();
+  const base = { ok: true, ...twinScheduler.overview(), gates: listGates(), gate: (({ enabled, scope, timeoutMin, notify, rules, allow }) => ({ enabled, scope, timeoutMin, notify, rules: rules.map((r) => r.name), allow: allow.length }))(gateConfig()) };
+  if (!conf) return res.json(base);
+  res.json({ ...base,
+    config: { name: conf.identity?.name || '', role: conf.role || null, roleName: conf.role ? (twinTemplates().find((t) => t.id === conf.role)?.name || null) : null, enabled: conf.enabled !== false, inject: conf.memory?.inject !== false, users: conf.users || [] },
+    gateRaw: { enabled: conf.gates?.enabled !== false, scope: conf.gates?.scope || 'twin', timeoutMin: conf.gates?.timeoutMin || 10, notify: conf.gates?.notify || [], rules: conf.gates?.rules || [], allow: conf.gates?.allow || [] },
+    channelsRaw: conf.channels || {},
+    secretNames: twinAdmin.secretNames(),
+    assets: await twinAdmin.assetsStatus().catch(() => null),
+  });
 });
+// ── 网页管理（twin-admin.js）：命令行能做的这里都能做；只有机主能改 ──
+const twinWrap = (fn) => async (req, res) => {
+  try { const r = await fn(req); res.json({ ok: true, ...(r && typeof r === 'object' ? r : {}) }); }
+  catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+};
+app.get('/api/twin/templates', checkAuth, twinGuard, twinWrap(() => ({ templates: twinTemplates(), role: loadTwinConfig()?.role || null })));
+app.post('/api/twin/apply-template', checkAuth, twinGuard, express.json({ limit: '256kb' }), twinWrap((req) => {
+  const r = twinAdmin.applyTemplate(req.body || {});
+  console.log(`[twin] 应用角色模板「${r.role}」：记忆 ${r.memory} 条，新增任务 ${r.added.length} 个`);
+  return r;
+}));
+app.post('/api/twin/init', checkAuth, twinGuard, express.json(), twinWrap((req) => {
+  const r = initTwin({ name: String(req.body?.name || '').trim().slice(0, 40) });
+  console.log(`[twin] 网页开启分身：${r.paths.dir}`);
+  return { made: r.made.length };
+}));
+app.put('/api/twin/config', checkAuth, twinGuard, express.json(), twinWrap((req) => {
+  const b = req.body || {};
+  updateTwinConfig((c) => {
+    if (typeof b.enabled === 'boolean') c.enabled = b.enabled;
+    if (typeof b.name === 'string') c.identity = { ...(c.identity || {}), name: b.name.trim().slice(0, 40) };
+    if (typeof b.inject === 'boolean') c.memory = { ...(c.memory || {}), inject: b.inject };
+  });
+  broadcastSessions();
+}));
+app.get('/api/twin/memory', checkAuth, twinGuard, twinWrap(() => twinAdmin.listMemory()));
+app.put('/api/twin/memory', checkAuth, twinGuard, express.json({ limit: '256kb' }), twinWrap((req) => twinAdmin.saveMemory(req.body || {})));
+app.delete('/api/twin/memory/:file', checkAuth, twinGuard, twinWrap((req) => twinAdmin.deleteMemory(req.params.file)));
+app.put('/api/twin/tasks/:id', checkAuth, twinGuard, express.json({ limit: '64kb' }), twinWrap((req) => ({ task: twinAdmin.upsertTask({ ...(req.body || {}), id: req.params.id }) })));
+app.delete('/api/twin/tasks/:id', checkAuth, twinGuard, twinWrap((req) => twinAdmin.deleteTask(req.params.id)));
+app.put('/api/twin/channels/:name', checkAuth, twinGuard, express.json(), twinWrap((req) => twinAdmin.upsertChannel(req.params.name, req.body || {})));
+app.delete('/api/twin/channels/:name', checkAuth, twinGuard, twinWrap((req) => twinAdmin.deleteChannel(req.params.name)));
+app.put('/api/twin/gates', checkAuth, twinGuard, express.json(), twinWrap((req) => twinAdmin.saveGates(req.body || {})));
+app.post('/api/twin/gates/test', checkAuth, twinGuard, express.json(), twinWrap((req) => {
+  const m = matchGate('Bash', { command: String(req.body?.command || '').slice(0, 4000) }, gateConfig());
+  return { blocked: !!m, rule: m?.rule || null };
+}));
+app.post('/api/twin/assets/clone', checkAuth, twinGuard, express.json(), twinWrap((req) => twinAdmin.cloneAssets(req.body || {})));
+app.post('/api/twin/assets/pull', checkAuth, twinGuard, twinWrap(() => twinAdmin.pullAssets()));
 app.post('/api/twin/tasks/:id/run', checkAuth, twinGuard, (req, res) => {
   const id = String(req.params.id || '');
   if (!twinLoadTasks().tasks.some((t) => t.id === id)) return res.status(404).json({ ok: false, error: '没有这个分身任务' });

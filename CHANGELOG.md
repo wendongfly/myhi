@@ -2,6 +2,15 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.235 — 分身网页开启与管理 + 按角色引导 / Twin web admin & role onboarding
+
+- **网页管理**：首页 设置 → 工具 → 🧬 分身，分页 概览 / 记忆 / 定时任务 / 推送通道 / 审批闸门 / 资产仓库——命令行能做的网页都能做。记忆增删改（自动维护 MEMORY.md 索引）；定时任务表单（每天/工作日/每周几/每月几号/间隔/只跑一次/自定义 cron 互转）；推送通道表单（企微 Secret 只选密钥库名，不收明文）；审批闸门（开关/范围/超时/提醒通道/规则/白名单/试一试）；资产仓库一键克隆/拉取（token 只拼进单条 git 命令、不落配置、输出抹掉）。新 `src/twin-admin.js`，接口 `/api/twin/*` 全部仅机主可用；面板拆到 `public/lib/twin.js`。
+- **按角色引导**：开启改成「选角色（销售 / CTO / 总经理 等模板）→ 回答几个问题 → 勾选推荐任务」，一分钟完成；原有完整设置保留。
+- **使用说明**：会话内置分身使用说明。
+- 修复：runner / 推送脚本超时改整组杀进程（避免孤儿）；分身会话 notice 不再误触调度收尾。
+
+Twin can now be enabled and managed entirely from the web UI, with role-based onboarding (sales / CTO / GM templates). **需重启 server**。改：`src/twin-admin.js`（新）`src/twin-templates.js`（新）`public/lib/twin.js`（新）`public/index.html` `CLAUDE.md`
+
 ## 1.3.234 — 分身层（myhi-twin）M1–M5 / Twin layer M1–M5
 
 把 myhi 从远程终端工具升级为个人数字分身（RFC 0001）。**默认关闭**：没有 `~/.myhi/twin/` 时行为与原来完全一致。公司/业务连接器、推送脚本放私有仓库，不进本仓（开源边界）。
