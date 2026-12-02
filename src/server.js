@@ -29,7 +29,7 @@ import {
   getDefaultRole, loadUsers, lookupUser, isExclusiveMode,
   hasUsers, listUsers, addUser, removeUser, setExclusiveMode, changeUserPassword, isMultiUser, memberRole, isReservedPassword
 } from './roles.js';
-import { listLocalClaudeSessions, getSessionHealth, getClaudeVersion, resetClaudeLauncher, probeInteractive, findClaude, buildBaseClaudeEnv, gatewaySettingsArgs } from './agent.js';
+import { listLocalClaudeSessions, getSessionHealth, getClaudeVersion, resetClaudeLauncher, probeInteractive, findClaude, buildBaseClaudeEnv, gatewaySettingsArgs, claudeRetentionDays, resetRetentionCache } from './agent.js';
 import { SCENES, SCENE_HINTS, readSceneModels, sceneModel, listGatewayModels, resolveGateway } from './models.js';
 import { askAside } from './aside.js';
 import { listSkills, packSkill, normalizePack, installPack, skillExists, deleteSkill, saveSkill, encodeShareCode, decodeShareCode, scanPack, scanSecrets, packHash, createShareStore, createSubStore, withRepo, scanRepoDir, publishToRepo } from './skills.js';
@@ -3722,6 +3722,77 @@ app.post('/api/history-retention', adminBearerOr(checkAuth, requireAdmin), expre
     writeFileSync(join(configDir, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
     res.json({ ok: true, days: historyRetentionDays(), purged: _sweepHistory() });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// ── 闲置休眠：AI 会话闲置久了只结束 claude 进程（释放内存），任务 / 记录 / 设置都留着，发消息自动接上原对话 ──
+// config.json idleHibernateHours：默认 2 小时，0 = 不自动休眠。正忙 / 有提问 / 有后台任务的不动（见 AgentSession.hibernateBlocker）
+const IDLE_DEFAULT_HOURS = 2;
+function idleHibernateHours() {
+  if (process.env.MYHI_IDLE_HOURS) return Number(process.env.MYHI_IDLE_HOURS);   // 测试用
+  const v = _readConfig().idleHibernateHours;
+  return Number.isFinite(v) && v >= 0 ? v : IDLE_DEFAULT_HOURS;
+}
+function _sweepIdle() {
+  const h = idleHibernateHours();
+  if (!h) return 0;
+  let n = 0;
+  for (const s of manager._agentSessions.values()) {
+    if (!s._proc || Date.now() - s.idleSince < h * 3600_000) continue;
+    if (s.hibernate(`闲置超过 ${h} 小时`).ok) n++;
+  }
+  if (n) broadcastSessions();
+  return n;
+}
+setInterval(_sweepIdle, Number(process.env.MYHI_IDLE_SWEEP_MS) || 5 * 60_000).unref();
+app.get('/api/idle-hibernate', adminBearerOr(checkAuth), (req, res) => res.json({ hours: idleHibernateHours() }));
+app.post('/api/idle-hibernate', adminBearerOr(checkAuth, requireAdmin), express.json(), (req, res) => {
+  const n = Number(req.body?.hours);
+  if (!Number.isFinite(n) || n < 0 || n > 720) return res.status(400).json({ ok: false, error: '小时数要在 0～720 之间（0 = 不自动休眠）' });
+  try {
+    const cfg = _readConfig();
+    cfg.idleHibernateHours = Math.round(n * 10) / 10;
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    res.json({ ok: true, hours: idleHibernateHours(), hibernated: _sweepIdle() });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+// 手动休眠（任务菜单「💤 休眠」）
+app.post('/api/sessions/:id/hibernate', checkAuth, (req, res) => {
+  const sess = manager.get(req.params.id);
+  if (!sess || sess.mode !== 'agent' || typeof sess.hibernate !== 'function') return res.status(404).json({ ok: false, error: 'AI 任务不存在' });
+  const r = sess.hibernate(`手动（${getUserInfo(req.headers.cookie)?.name || '管理员'}）`);
+  if (r.ok) broadcastSessions();
+  res.status(r.ok ? 200 : 409).json(r);
+});
+
+// ── AI 对话记录保留天数：Claude Code 默认把 30 天没用的对话记录清掉（cleanupPeriodDays），过期的任务 AI 会「失忆」──
+// 只改 ~/.claude/settings.json 的 cleanupPeriodDays 这一项，其它原样保留；写之前备份成 settings.json.myhi-bak；文件坏了不碰
+app.get('/api/claude-retention', adminBearerOr(checkAuth), (req, res) => {
+  let set = null;
+  try { const v = JSON.parse(readFileSync(claudeSettingsFile(), 'utf8').replace(/^\uFEFF/, '')).cleanupPeriodDays; if (Number.isFinite(v)) set = v; } catch {}
+  res.json({ days: claudeRetentionDays(), configured: set, defaultDays: 30 });
+});
+app.post('/api/claude-retention', adminBearerOr(checkAuth, requireAdmin), express.json(), (req, res) => {
+  const n = Math.floor(Number(req.body?.days));
+  // 不收 0：有的 Claude Code 版本把 0 理解成「不保存对话记录」，不是「永不清理」
+  if (!Number.isFinite(n) || n < 1 || n > 36500) return res.status(400).json({ ok: false, error: '天数要在 1～36500 之间' });
+  const file = claudeSettingsFile();
+  try {
+    let raw = null, cfg = {};
+    if (existsSync(file)) {
+      raw = readFileSync(file, 'utf8');
+      try { cfg = JSON.parse(raw.replace(/^\uFEFF/, '') || '{}'); } catch { throw new Error(`${file} 不是合法的 JSON，没有改动它，请先手工修好`); }
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error(`${file} 格式不对，没有改动它`);
+    }
+    const body = JSON.stringify({ ...cfg, cleanupPeriodDays: n }, null, 2) + '\n';
+    if (raw !== body) {
+      mkdirSync(dirname(file), { recursive: true });
+      if (raw !== null) copyFileSync(file, file + '.myhi-bak');
+      writeFileSync(file, body, { mode: 0o600 });
+    }
+    resetRetentionCache();
+    broadcastSessions();   // 卡片上的「几天后会忘记」跟着变
+    res.json({ ok: true, days: claudeRetentionDays() });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
 app.post('/upload', checkAuth, (req, res) => {

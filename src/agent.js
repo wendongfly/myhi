@@ -751,6 +751,8 @@ export class AgentSession extends EventEmitter {
   // -----------------------------------------------------------------------
 
   _spawnProcess() {
+    this._bgTasks = new Set();   // 新进程：上一个进程的后台任务已随它结束
+    this._hibernatedAt = null;
     this._expectExit = false;
     if (this._keepAliveTimer) {
       clearInterval(this._keepAliveTimer);
@@ -1156,6 +1158,13 @@ export class AgentSession extends EventEmitter {
     // 原始消息旁路（过滤 / 脱敏之前）：分身调度器靠它看后台任务的完成通知（<task-notification> 会被当回显吞掉，见 twin-scheduler.js）。
     // 只在有人监听时才发，平时零开销；监听方不得把内容落盘 / 外发
     if (this.listenerCount('agent:raw')) { try { this.emit('agent:raw', msg); } catch {} }
+    // 后台任务（后台 Bash / Monitor / 后台子代理）跑在 claude 进程里：休眠前要知道还有没有，杀进程会连它们一起杀掉
+    if (msg.type === 'system') {
+      if (!this._bgTasks) this._bgTasks = new Set();
+      if (msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) this._bgTasks = new Set(msg.tasks.map((t) => t?.task_id).filter(Boolean));
+      else if (msg.subtype === 'task_started' && msg.is_backgrounded !== false && msg.task_id) this._bgTasks.add(msg.task_id);
+      else if (msg.subtype === 'task_notification' && msg.task_id) this._bgTasks.delete(msg.task_id);
+    }
 
     // 停摆看门狗：收到任何消息即刷新活跃时间；并判断当前是在等工具还是在等模型
     this._lastActivityAt = Date.now();
@@ -1875,6 +1884,40 @@ export class AgentSession extends EventEmitter {
     return true;
   }
 
+  /** 最后一次有动静的时间（AI 回复 / 用户输入 / 通知）：闲置休眠按它算 */
+  get idleSince() { return Math.max(this._lastActivityAt || 0, this.lastInputTime || 0, this._lastResultAt || 0, Date.parse(this.createdAt) || 0); }
+
+  /** 现在能不能休眠：返回 null（可以）或不能的原因 */
+  hibernateBlocker() {
+    if (!this._proc) return '没有在运行的 AI 进程';
+    if (this._busy) return 'AI 正在执行';
+    if (this._interactions?.size) return '有提问 / 审批在等你处理';
+    if (this._injected?.size) return '有插话还没送到 AI';
+    if (this._bgTasks?.size) return `还有 ${this._bgTasks.size} 个后台任务在跑`;
+    if (this._describing) return '正在看图';
+    return null;
+  }
+
+  /**
+   * 休眠：只结束 claude 进程（释放内存），任务、聊天记录、设置都留着；下一条消息自动用 --resume 接上原对话
+   * （和 myhi 重启后任务的状态一样）。不满足条件（正忙 / 有提问 / 有后台任务…）就不动
+   */
+  hibernate(reason = '') {
+    const why = this.hibernateBlocker();
+    if (why) return { ok: false, error: why };
+    this._expectExit = true;
+    const pid = this._proc.pid;
+    this._proc = null;
+    if (this._keepAliveTimer) { clearInterval(this._keepAliveTimer); this._keepAliveTimer = null; }
+    this._stopStallWatchdog?.();
+    this._hardKillTree(pid);
+    this._bgTasks = new Set();
+    this._hibernatedAt = Date.now();
+    console.log(`[休眠] 会话 ${this.id}「${this.title || ''}」${reason || ''}：结束 AI 进程 ${pid}，下次发消息自动接上原对话`);
+    this.emit('settings-changed');
+    return { ok: true };
+  }
+
   // 还没被 AI 看到的插话作废（中断 / 进程退出 / 重开 / 超时），界面上标出来
   _dropInjected(reason) {
     clearTimeout(this._injectWaitTimer);
@@ -2234,8 +2277,31 @@ export class AgentSession extends EventEmitter {
       usage: this._usage,
       contextTokens: this._contextTokens,
       followUp: this.followUpState(),
+      // 💤 没有 AI 进程、但有对话可接（休眠 / myhi 重启后都是这样）：不占内存，发消息自动接上
+      sleeping: !this._proc && !!this.claudeSessionId,
+      // 再过几天不用，Claude Code 会清掉这段对话记录（cleanupPeriodDays）；离得远的不报
+      forgetInDays: this.claudeSessionId ? daysUntilForget(this.idleSince) : null,
     };
   }
+}
+
+/** Claude Code 的对话记录保留天数（~/.claude/settings.json 的 cleanupPeriodDays，默认 30）；读一次缓存 60 秒 */
+let _retCache = { at: 0, days: 30 };
+export function claudeRetentionDays() {
+  if (Date.now() - _retCache.at < 60_000) return _retCache.days;
+  let days = 30;
+  try {
+    const v = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json'), 'utf8').replace(/^\uFEFF/, '')).cleanupPeriodDays;
+    if (Number.isFinite(v) && v > 0) days = v;
+  } catch {}
+  _retCache = { at: Date.now(), days };
+  return days;
+}
+export function resetRetentionCache() { _retCache.at = 0; }
+function daysUntilForget(since) {
+  if (!since) return null;
+  const left = Math.ceil(claudeRetentionDays() - (Date.now() - since) / 86400_000);
+  return left <= 7 ? left : null;   // ≤0 = 已过保留期，对话记录多半已被清掉
 }
 
 // ---------------------------------------------------------------------------

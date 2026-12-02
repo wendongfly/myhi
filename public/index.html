@@ -458,6 +458,7 @@
     .st-dead { color: var(--muted); }
     .st-wait { color: #db6d28; font-weight: 600; }
     .st-wait::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #db6d28; animation: stPulse 0.8s ease-in-out infinite; }
+    .st-sleep { color: var(--muted); }
     .st-done { color: var(--green); font-weight: 600; }
     .st-done::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
     .viewers {
@@ -997,6 +998,22 @@
       </div>
     </div>
     <div id="set-hist-status" class="set-status"></div>
+    <div class="set-item inp">
+      <div class="set-lbl">闲置多久自动休眠（小时）<small>AI 任务闲置这么久就结束它的进程、释放内存；任务、聊天记录、设置都在，发消息自动接上原对话（多等几秒）。正在执行、有提问或后台任务的不会休眠。0 = 不自动休眠</small></div>
+      <div class="set-ctl">
+        <input id="set-idle-hours" class="set-inp" type="number" min="0" max="720" step="0.5" inputmode="decimal" placeholder="2" autocomplete="off" data-save="saveIdleHours">
+        <button class="set-btn" onclick="saveIdleHours()">保存</button>
+      </div>
+    </div>
+    <div id="set-idle-status" class="set-status"></div>
+    <div class="set-item inp">
+      <div class="set-lbl">AI 对话记录保留天数<small>Claude Code 默认把 30 天没用过的对话记录删掉，那些任务的 AI 会「失忆」。改这里会写进 ~/.claude/settings.json（改前备份），终端里直接用的 claude 也生效</small></div>
+      <div class="set-ctl">
+        <input id="set-claude-days" class="set-inp" type="number" min="1" max="36500" step="1" inputmode="numeric" placeholder="30" autocomplete="off" data-save="saveClaudeDays">
+        <button class="set-btn" onclick="saveClaudeDays()">保存</button>
+      </div>
+    </div>
+    <div id="set-claude-status" class="set-status"></div>
   </div>
 
   <div class="set-group-t">工具</div>
@@ -1137,7 +1154,7 @@
   <div id="kill-backdrop" onclick="closeKill()"></div>
   <div id="kill-box">
     <h3 id="kill-title"></h3>
-    <p>终止后会话将无法恢复</p>
+    <p id="kill-desc">任务会从列表删除（标题、标签、设置都没了）。AI 的对话记录还在本机，可以在「🔄 恢复」里找回接着聊，但会变成一个新任务。<br>只想释放内存？用「💤 休眠」：任务原样保留，发消息自动接上。</p>
     <button class="kill-btn danger" onclick="confirmKill()">终止会话</button>
     <button class="kill-btn cancel" onclick="closeKill()">取消</button>
   </div>
@@ -1412,6 +1429,19 @@
       inp.disabled = !_isAdmin;
       if (!_isAdmin) setStatus('set-hist-status', '仅管理员可修改');
     }).catch(() => {});
+    fetch('/api/idle-hibernate').then(readJson).then(d => {
+      const inp = document.getElementById('set-idle-hours');
+      inp.value = String(d.hours ?? 2);
+      inp.disabled = !_isAdmin;
+      if (!_isAdmin) setStatus('set-idle-status', '仅管理员可修改');
+    }).catch(() => {});
+    fetch('/api/claude-retention').then(readJson).then(d => {
+      const inp = document.getElementById('set-claude-days');
+      inp.value = String(d.days || 30);
+      inp.disabled = !_isAdmin;
+      if (!_isAdmin) setStatus('set-claude-status', '仅管理员可修改');
+      else if (d.configured == null) setStatus('set-claude-status', '现在是 Claude Code 默认的 30 天；建议改成 365');
+    }).catch(() => {});
     fetch('/api/server-config').then(readJson).then(d => {
       const inp = document.getElementById('set-asr-url');
       inp.value = d.asrUrl || '';
@@ -1449,6 +1479,30 @@
     } catch (e) { setStatus('set-machine-status', '保存失败：' + e.message, 'red'); }
   };
 
+  window.saveIdleHours = async function() {
+    const raw = document.getElementById('set-idle-hours').value.trim();
+    const hours = raw === '' ? 2 : Number(raw);
+    if (!Number.isFinite(hours) || hours < 0 || hours > 720) return setStatus('set-idle-status', '请填 0～720 的小时数（0 = 不自动休眠）', 'red');
+    setStatus('set-idle-status', '保存中…');
+    try {
+      const d = await readJson(await fetch('/api/idle-hibernate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hours }) }));
+      if (!d.ok) throw new Error(d.error || '未知错误');
+      _savedOk('set-idle-hours');
+      setStatus('set-idle-status', d.hours ? `✓ 已保存：闲置 ${d.hours} 小时自动休眠${d.hibernated ? `，刚休眠了 ${d.hibernated} 个任务` : ''}` : '✓ 已保存：不自动休眠', 'green');
+    } catch (e) { setStatus('set-idle-status', '保存失败：' + e.message, 'red'); }
+  };
+  window.saveClaudeDays = async function() {
+    const days = Number(document.getElementById('set-claude-days').value.trim());
+    if (!Number.isInteger(days) || days < 1 || days > 36500) return setStatus('set-claude-status', '请填 1～36500 的整数（天）', 'red');
+    if (days < 30 && !confirm(`改成 ${days} 天后，超过 ${days} 天没用的 AI 对话记录会在下次启动 claude 时被删掉（那些任务的 AI 会失忆）。确定？`)) return;
+    setStatus('set-claude-status', '保存中…');
+    try {
+      const d = await readJson(await fetch('/api/claude-retention', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ days }) }));
+      if (!d.ok) throw new Error(d.error || '未知错误');
+      _savedOk('set-claude-days');
+      setStatus('set-claude-status', `✓ 已保存：AI 对话记录保留 ${d.days} 天`, 'green');
+    } catch (e) { setStatus('set-claude-status', '保存失败：' + e.message, 'red'); }
+  };
   window.saveHistDays = async function() {
     const raw = document.getElementById('set-hist-days').value.trim();
     const days = raw === '' ? 0 : Number(raw);
@@ -1923,13 +1977,15 @@
           <div class="card-sub">${sub}</div>
           ${gist}
           ${draftChip}
+          ${s.forgetInDays != null ? `<div style="font-size:0.66rem;color:#d29922;margin-top:0.2rem" title="Claude Code 会清理长时间没用的对话记录（设置里可调保留天数）">⏳ ${s.forgetInDays > 0 ? `再过 ${s.forgetInDays} 天不用，AI 会忘记这段对话` : '已超过保留天数，AI 可能已经忘了这段对话'}</div>` : ''}
         </div>
         <div class="card-right">
           <button class="card-more" title="更多操作（重命名 / 标签 / 终止）">⋯</button>
           ${at === 'wait' ? '<div class="st st-wait" title="AI 在等你回答提问 / 审批方案">等你回复</div>'
             : !s.alive ? '<div class="st st-dead" title="会话进程已退出，点进去会自动恢复">已停止</div>'
             : s.busy ? '<div class="st st-busy" title="AI 正在执行">执行中</div>'
-            : at === 'done' ? '<div class="st st-done" title="你上次看过之后有了新回复">新完成</div>' : ''}
+            : at === 'done' ? '<div class="st st-done" title="你上次看过之后有了新回复">新完成</div>'
+            : s.sleeping ? '<div class="st st-sleep" title="没有占用内存；发消息会自动接上原来的对话（多等几秒）">💤 休眠</div>' : ''}
           ${s.viewers > 1 ? `<div class="viewers">👁 ${s.viewers}</div>` : ''}
         </div>
       </div>`;
@@ -2966,6 +3022,10 @@
 
   // ── Kill ─────────────────────────────────────────────────────
   let _killId = null;
+  async function hibernateSession(id) {
+    let d; try { d = await readJson(await fetch('/api/sessions/' + encodeURIComponent(id) + '/hibernate', { method: 'POST' })); } catch (e) { d = { ok: false, error: e.message }; }
+    if (!d.ok) alert('现在不能休眠：' + (d.error || '未知原因'));
+  }
   // 会话操作菜单：打开 / 重命名 / 设置标签 / 终止
   // 任务操作菜单：电脑上（细指针）在 ⋯ 按钮或鼠标旁弹小菜单；手机上长按弹底部菜单。
   // 原来电脑右键也弹手机式底部菜单（离鼠标很远、整屏变暗），重命名 / 标签用浏览器自带 prompt。
@@ -2977,6 +3037,8 @@
       ['🏷 设置标签', () => openTagEditor(id, anchor || { x: e.clientX, y: e.clientY })],
       ['↗ 在新窗口打开', () => window.open('/terminal/' + encodeURIComponent(id), '_blank')],
       ['📦 迁移到另一台 myhi', () => openMigrateExport(id)],
+      ...(_allSessions.find(x => x.id === id)?.mode === 'agent' && !_allSessions.find(x => x.id === id)?.sleeping
+        ? [['💤 休眠（释放内存，发消息自动接上）', () => hibernateSession(id)]] : []),
       ['🗑 终止会话', () => showKill(e, id, title), true],
     ];
     if (matchMedia('(pointer: fine)').matches) {
@@ -3098,6 +3160,10 @@
     if (e && e.preventDefault) e.preventDefault();
     _killId = id;
     document.getElementById('kill-title').textContent = title;
+    const isAgent = _allSessions.find(x => x.id === id)?.mode === 'agent';
+    document.getElementById('kill-desc').innerHTML = isAgent
+      ? '任务会从列表删除（标题、标签、设置都没了）。AI 的对话记录还在本机，可以在「🔄 恢复」里找回接着聊，但会变成一个新任务。<br>只想释放内存？用「💤 休眠」：任务原样保留，发消息自动接上。'
+      : '终端会被关闭，里面正在运行的程序会一起结束。';
     document.getElementById('kill-menu').classList.add('open');
   }
   function closeKill() {
