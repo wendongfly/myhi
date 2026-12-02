@@ -61,7 +61,9 @@ let childStartedAt = 0;
 let upgrading = false;
 
 function log(msg) {
-  const ts = new Date().toISOString().slice(11, 19);
+  // 本地时间 + 日期（以前是 toISOString 截时分秒 = UTC 且没日期，查日志对不上是哪天几点）
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const ts = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
   process.stderr.write(`[daemon ${ts}] ${msg}\n`);
 }
 

@@ -2,6 +2,22 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.240 — 两台 myhi 直接互传迁移包 / Direct transfer between two myhi servers
+
+- **迁移码**：任务 ⋯ →「迁移到另一台 myhi」/「打包全部任务」里点「🔗 生成迁移码」，源机先把迁移包打到本机暂存；迁移码 = 地址候选 + 一次性票据 + HTTPS 证书指纹，源机页面可看打包 / 拉取进度、可作废。
+- **目标机自己去拉**：「新建任务 › 📦 从迁移包导入」粘贴迁移码，服务端并发探测地址、8MB 分段 4 路并发 Range 拉取，断线从断点续传，拉完校验 sha256，之后走原有导入流程。不再经浏览器下载再上传，高延迟链路上明显更快。
+- **安全**：票据 2 小时有效、拉完作废；HTTPS 先核对证书指纹，通过后才发送票据（自签证书也防中间人）。原下载 / 上传方式保留，两台网络不通时照用。
+
+Two myhi servers that can reach each other (LAN / Tailscale) can now transfer a migration pack directly: generate a one-time code on the source, paste it on the target, and the target pulls the pack in parallel ranged chunks with resume and sha256 verification (certificate-pinned over HTTPS). Both servers need this version. **需重启 server / restart required.**
+
+## 1.3.239 — server 重启不再把大家踢回登录页 / Logins survive server restarts
+
+- **登录状态落盘** `~/.myhi/logins.json`（0600）：升级 / 崩溃后被 daemon 拉起时，未过期（7 天）的登录自动恢复；启动令牌和一次性扫码令牌不保存。
+- **纪要页 / 出图页不再误判登录过期**：只有 401 或确实被转到登录页才跳转。
+- **退出诊断**：server 退出时记录退出码和原因、未捕获异常记完整调用栈；daemon 日志时间戳改为带日期的本地时间。
+
+Login sessions are persisted so a server restart no longer logs everyone out; better exit diagnostics in logs. **需重启 server / restart required.**
+
 ## 1.3.238 — AI 任务闲置自动休眠 + 对话记录保留天数 / Idle hibernate & retention
 
 - **休眠 ≠ 终止**：新「休眠」只结束 claude 进程释放内存，任务 / 聊天记录 / 设置 / 标签全保留，下一条消息自动 `--resume` 接上原对话；「终止」仍是从列表删除。背景：AI 会话两轮之间 claude 进程常挂（实测 6 进程 69 小时 1.1GB）。

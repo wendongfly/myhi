@@ -270,7 +270,8 @@
 
   async function api(path, opt) {
     const r = await fetch(path, opt);
-    if (r.status === 401 || r.redirected) { location.href = '/'; throw new Error('需要登录'); }
+    // 只有真的没登录（401 / 被转到登录页）才跳；以前凡是被重定向过就当成「需要登录」跳走
+    if (r.status === 401 || (r.redirected && new URL(r.url).pathname === '/login')) { location.href = '/login'; throw new Error('需要登录'); }
     return r.json();
   }
 

@@ -8,7 +8,7 @@ import { Server } from 'socket.io';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve, normalize, sep, isAbsolute, extname, relative } from 'path';
 import { createRequire } from 'module';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHash, X509Certificate } from 'crypto';
 import {
   readFileSync, writeFileSync, mkdirSync, existsSync,
   readdirSync, statSync, unlinkSync, renameSync, createReadStream,
@@ -35,6 +35,7 @@ import { askAside } from './aside.js';
 import { listSkills, packSkill, normalizePack, installPack, skillExists, deleteSkill, saveSkill, encodeShareCode, decodeShareCode, scanPack, scanSecrets, packHash, createShareStore, createSubStore, withRepo, scanRepoDir, publishToRepo } from './skills.js';
 import { readTranscript } from './transcript.js';
 import { exportPreview, exportTask, readManifest, importPack, PACK_EXT, EXCLUDE_DIRS, bundlePreview, exportBundle, importBundle } from './migrate.js';
+import { createOutbox, createPuller, encodeCode } from './migrate-link.js';
 import { studioConfig, startJob, getJob, cancelJob, listJobs, jobFile, saveToProject, publicJob, deleteJob as studioDelete, purgeJobs as studioPurge, allJobIds as studioAllIds } from './studio.js';
 import * as minutes from './minutes.js';
 import { collectZipFiles, writeZip, ZIP_MAX_BYTES, ZIP_MAX_FILES } from './zip.js';
@@ -198,6 +199,7 @@ function cleanupPid() {
 }
 
 function gracefulShutdown() {
+  try { if (typeof userSessions !== 'undefined') userSessions.save(); } catch {}
   try {
     if (typeof manager !== 'undefined') {
       try { manager.persist(); } catch {}
@@ -210,10 +212,19 @@ function gracefulShutdown() {
 }
 
 process.on('exit', cleanupPid);
-process.on('SIGTERM', () => { gracefulShutdown(); process.exit(0); });
+// 退出诊断：myhi 自己退出（正常 / 出错）时一定留一行「server 退出 + 原因」。
+// daemon 日志里看到 code=1 却没有这一行 = 被外部强制结束（Windows 上 taskkill /F、任务管理器「结束任务」
+// 都是退出码 1 且来不及打印任何东西），不是程序崩溃——以前分不清，排查只能靠猜
+let EXIT_REASON = '';
+process.on('exit', (code) => {
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  try { console.error(`[myhi ${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}] server 退出（退出码 ${code}）：${EXIT_REASON || '未记录原因'}`); } catch {}
+});
+const exitWith = (code, reason) => { EXIT_REASON = reason; gracefulShutdown(); process.exit(code); };
+process.on('SIGTERM', () => exitWith(0, '收到 SIGTERM（停止 / 重启）'));
 // daemon 要求收尾退出（重启/升级）。Windows 上信号等于强杀、上面的 SIGTERM 处理不会执行，靠这条 IPC 才能存好会话再退
-process.on('message', (m) => { if (m?.type === 'shutdown') { gracefulShutdown(); process.exit(0); } });
-process.on('SIGINT', () => { gracefulShutdown(); process.exit(0); });
+process.on('message', (m) => { if (m?.type === 'shutdown') exitWith(0, 'daemon 要求退出（重启 / 升级）'); });
+process.on('SIGINT', () => exitWith(0, '收到 SIGINT（Ctrl+C）'));
 // 一次文件 IO / 连接错误不该把整台服务器连同所有终端会话一起带走。
 // 这些错误码都只意味着"这一个请求失败了"，进程状态仍然完好，记日志继续跑。
 // （下载端点曾因裸 createReadStream().pipe(res) 无 error 监听，把整个 myhi 打挂）
@@ -227,9 +238,9 @@ process.on('uncaughtException', (err) => {
     console.error(`[myhi] 已忽略可恢复异常(${err.code}):`, err.message);
     return;
   }
-  console.error('[myhi] 未捕获异常:', err.message);
-  gracefulShutdown();
-  process.exit(1);
+  // 带上调用栈：以前只记一句 message，崩了也看不出是哪一行
+  console.error('[myhi] 未捕获异常:', err?.stack || err?.message || err);
+  exitWith(1, '未捕获异常：' + (err?.message || err));
 });
 process.on('unhandledRejection', (err) => {
   console.error('[myhi] 未处理的 Promise 拒绝:', err);
@@ -280,10 +291,49 @@ loadUsers();
 
 let activeUser = null;
 
-const userSessions = new Map();
+// 登录状态落盘（~/.myhi/logins.json，0600）：以前只在内存里，server 一重启（升级 / 崩溃被 daemon 拉起）
+// 所有人都被踢回登录页——用户看到的是「点个按钮就要重新登录」。保护级别同 ~/.myhi/token（也是明文令牌、0600）。
+// 改动（登录 / 退出 / 踢人 / 过期）经 set / delete 自动在 1 秒后写盘；lastUsed 这种原地改的随每小时清理一起写
+const LOGINS_FILE = join(configDir, 'logins.json');
+const SESSION_MAX_AGE = 10080 * 60 * 1000; // 7 days
+class LoginStore extends Map {
+  set(k, v) { super.set(k, v); this.dirty(); return this; }
+  delete(k) { const had = super.delete(k); if (had) this.dirty(); return had; }
+  dirty() {
+    if (!this._ready || this._timer) return;
+    this._timer = setTimeout(() => { this._timer = null; this.save(); }, 1000);
+    this._timer.unref?.();
+  }
+  save() {
+    if (!this._ready) return;
+    const out = {};
+    for (const [k, v] of this) if (v && !v.permanent && !v.onetime) out[k] = v;   // 启动令牌每次从 ~/.myhi/token 读；一次性扫码令牌不留
+    try {
+      mkdirSync(configDir, { recursive: true });
+      const tmp = LOGINS_FILE + '.tmp';
+      writeFileSync(tmp, JSON.stringify(out), { mode: 0o600 });
+      renameSync(tmp, LOGINS_FILE);
+    } catch (e) { console.warn('[登录] 保存登录状态失败:', e.message); }
+  }
+  load() {
+    try {
+      const data = JSON.parse(readFileSync(LOGINS_FILE, 'utf8'));
+      const now = Date.now();
+      let n = 0;
+      for (const [k, v] of Object.entries(data || {})) {
+        if (!k || !v || typeof v !== 'object' || v.permanent) continue;
+        if (!v.lastUsed || now - v.lastUsed > SESSION_MAX_AGE) continue;
+        super.set(k, v); n++;
+      }
+      if (n) console.log(`[登录] 恢复了 ${n} 个登录状态（重启不用重新登录）`);
+    } catch { /* 没有文件 / 坏了：当作都没登录 */ }
+    this._ready = true;
+  }
+}
+const userSessions = new LoginStore();
+userSessions.load();
 userSessions.set(TOKEN, { role: 'admin', name: '管理员', permanent: true });
 
-const SESSION_MAX_AGE = 10080 * 60 * 1000; // 7 days
 setInterval(() => {
   const now = Date.now();
   for (const [key, sess] of userSessions) {
@@ -292,6 +342,7 @@ setInterval(() => {
       userSessions.delete(key);
     }
   }
+  userSessions.save();   // 顺带把 lastUsed 的更新写下来
 }, 3600 * 1000);
 
 // ---------------------------------------------------------------------------
@@ -428,7 +479,7 @@ function _hasAdminBearer(req) {
 const VIEWER_WRITE_OK = [
   /^\/login$/, /^\/logout$/, /^\/api\/user\/password$/, /^\/api\/prefs$/,
   /^\/api\/files\/[^/]+\/(view-token|zip-ticket)$/, /^\/api\/skills\/(export|preview)$/,
-  /^\/api\/voice-transcribe$/, /^\/api\/voice-assist\/organize$/, /^\/api\/admin\//,
+  /^\/api\/migrate-link(\/[^/]+)?$/, /^\/api\/voice-transcribe$/, /^\/api\/voice-assist\/organize$/, /^\/api\/admin\//,
 ];
 // 路径里带会话 id 的路由
 const SESSION_PATH_RE = /^\/(?:terminal|terminal-raw|qr)\/([^/]+)|^\/api\/(?:migrate|sessions|agent\/history|files|session)\/([^/]+)/;
@@ -1233,6 +1284,102 @@ app.post('/api/migrate/import-all', checkAuth, express.json(), sessBodyGuard, as
     res.status(500).json({ ok: false, error: '导入失败：' + e.message });
   }
 });
+
+// ── 两台 myhi 直接互传（见 src/migrate-link.js）：源机生成迁移码，目标机粘贴后服务端自己去拉 ──
+const migrateOutbox = createOutbox(join(configDir, 'migrate-out'));
+const migratePuller = createPuller(join(configDir, 'migrate-in'));
+let _certFp;
+const certFingerprint = () => (_certFp ??= (_tlsOpts ? (() => { try { return new X509Certificate(_tlsOpts.cert).fingerprint256; } catch { return null; } })() : null));
+let _tsIpCache = null;
+// 迁移码里的地址候选：浏览器当前用的主机名 → Tailscale IP → 各网卡 IPv4（目标机并发探测，先通的用）
+function migrateCandidates(req) {
+  const proto = httpsServer ? 'https' : 'http';
+  const hosts = [];
+  const h = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  if (h && !/^(localhost|127\.|::1$)/i.test(h)) hosts.push(h);
+  _tsIpCache ??= getTailscaleIP();
+  if (_tsIpCache && _tsIpCache !== 'localhost') hosts.push(_tsIpCache);
+  for (const list of Object.values(networkInterfaces())) for (const i of list || []) if (i.family === 'IPv4' && !i.internal) hosts.push(i.address);
+  return [...new Set(hosts)].slice(0, 8).map((x) => `${proto}://${x.includes(':') ? '[' + x + ']' : x}:${PORT}`);
+}
+function linkOwnerOk(req, o) {
+  const user = getUserInfo(req.headers.cookie);
+  return !user || user.role === 'admin' || o.user === (user?.name || null);
+}
+// 源机：生成迁移码（单个任务 id，或 all=1 打包全部）
+app.post('/api/migrate-link', checkAuth, express.json(), (req, res) => {
+  const user = getUserInfo(req.headers.cookie);
+  const conv = req.body?.conv !== false, mem = req.body?.mem !== false;
+  let label, pack;
+  if (req.body?.all) {
+    const list = migrateAllSessions(req);
+    if (!list.length) return res.status(404).json({ ok: false, error: '没有可以打包的任务' });
+    label = `全部任务（${list.length} 个）`;
+    pack = (out) => exportBundle(list, { conv, mem, from: machineName() }, out);
+  } else {
+    req.params.id = String(req.body?.id || '');
+    const sess = migrateSess(req, res); if (!sess) return;
+    label = sess.title || '任务';
+    pack = (out) => exportTask(sess, { conv, mem, from: machineName() }, out);
+  }
+  try {
+    const ticket = migrateOutbox.create({ user: user?.name || null, label, pack });
+    const code = encodeCode({ n: machineName(), l: label, u: migrateCandidates(req), t: ticket, f: certFingerprint() || undefined });
+    console.log(`[迁移] 生成迁移码「${label}」conv=${conv} mem=${mem}`);
+    res.json({ ok: true, id: ticket.slice(0, 16), code, ...migrateOutbox.status(migrateOutbox.get(ticket)) });
+  } catch (e) { res.status(429).json({ ok: false, error: e.message }); }
+});
+// 源机页面查进度 / 取消：用票据前 16 位当 id（完整票据只出现在迁移码里）
+app.get('/api/migrate-link/:id', checkAuth, (req, res) => {
+  const o = migrateOutbox.byId(req.params.id);
+  if (!o || !linkOwnerOk(req, o)) return res.status(404).json({ ok: false, error: '迁移码不存在或已过期' });
+  res.json({ ok: true, ...migrateOutbox.status(o) });
+});
+app.delete('/api/migrate-link/:id', checkAuth, (req, res) => {
+  const o = migrateOutbox.byId(req.params.id);
+  if (!o || !linkOwnerOk(req, o)) return res.status(404).json({ ok: false, error: '迁移码不存在或已过期' });
+  migrateOutbox.cancel(o.ticket);
+  res.json({ ok: true });
+});
+// 源机被拉：凭 X-Myhi-Ticket 头，不走登录
+const srcTicket = (req, res) => {
+  const o = migrateOutbox.get(String(req.headers['x-myhi-ticket'] || ''));
+  if (!o) { res.status(404).json({ ok: false, error: '迁移码无效或已过期，请在源 myhi 上重新生成' }); return null; }
+  return o;
+};
+app.get('/api/migrate-src/info', (req, res) => { const o = srcTicket(req, res); if (o) res.json(migrateOutbox.info(o)); });
+app.get('/api/migrate-src/pack', (req, res) => { const o = srcTicket(req, res); if (o) migrateOutbox.serve(o, req, res); });
+app.post('/api/migrate-src/done', (req, res) => {
+  const o = srcTicket(req, res); if (!o) return;
+  if (o.state === 'ready') { migrateOutbox.done(o); console.log(`[迁移] 迁移码「${o.label}」已被对方拉走`); }
+  res.json({ ok: true });
+});
+// 目标机：粘贴迁移码开始拉；拉完后和「上传迁移包」一样拿到 token，走原有导入接口
+app.post('/api/migrate-pull', checkAuth, express.json(), (req, res) => {
+  const user = getUserInfo(req.headers.cookie);
+  if (user && !hasPermission(user.role, 'operator')) return res.status(403).json({ ok: false, error: '你的角色不能导入任务' });
+  try {
+    const id = migratePuller.start({
+      code: req.body?.code, user: user?.name || null,
+      onReady: async (file) => {
+        const manifest = await readManifest(file);
+        const token = randomBytes(12).toString('hex');
+        _migrateUploads.set(token, { file, user: user?.name || null, at: Date.now() });
+        console.log(`[迁移] 从「${manifest.from || '?'}」直接拉取完成`);
+        return { token, manifest, userDir: user?.dir || null };
+      },
+    });
+    res.json({ ok: true, id });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+const pullJob = (req, res) => {
+  const j = migratePuller.get(req.params.id);
+  const user = getUserInfo(req.headers.cookie);
+  if (!j || (user && user.role !== 'admin' && j.user !== (user.name || null))) { res.status(404).json({ ok: false, error: '拉取任务不存在' }); return null; }
+  return j;
+};
+app.get('/api/migrate-pull/:id', checkAuth, (req, res) => { const j = pullJob(req, res); if (j) res.json({ ok: true, ...migratePuller.status(j) }); });
+app.delete('/api/migrate-pull/:id', checkAuth, (req, res) => { const j = pullJob(req, res); if (j) { migratePuller.cancel(j); res.json({ ok: true }); } });
 
 app.get('/api/sessions', checkAuth, (req, res) => {
   const user = getUserInfo(req.headers.cookie);
@@ -2595,6 +2742,7 @@ function restartService() {
       console.log('[myhi] 已转为后台运行（daemon），查看日志：myhi log');
     } catch (e) { console.error('[myhi] 拉起 daemon 失败，请手动重新运行 myhi：', e.message); }
     gracefulShutdown();
+    EXIT_REASON = '转为后台 daemon 运行';
     setTimeout(() => process.exit(0), 300);
   }
 }
@@ -3593,6 +3741,7 @@ function revokeUserSessions(name) {
 function syncMemberRoles() {
   const role = memberRole();
   for (const [, sess] of userSessions) if (sess?.member) sess.role = role;
+  userSessions.dirty();
   for (const [, sk] of io.sockets.sockets) if (sk.data.member) sk.data.role = role;
 }
 
@@ -4764,10 +4913,12 @@ _primaryServer.on('error', (err) => {
       tryListen();
     } else {
       console.error(`[myhi] 连续 ${MAX_PORT_RETRIES} 个端口都被占用，启动失败`);
+      EXIT_REASON = '端口都被占用，启动失败';
       process.exit(1);
     }
   } else {
     console.error(`[myhi] 启动失败: ${err.message}`);
+    EXIT_REASON = '启动失败：' + err.message;
     process.exit(1);
   }
 });

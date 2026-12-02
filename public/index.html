@@ -2281,6 +2281,48 @@
 
   // 🧬 分身面板在 /lib/twin.js（window.openTwin）
 
+  // ── 直接互传：源机生成迁移码，目标机粘贴后自己来拉（两台网络互通时不用下载再上传）──
+  const MIG_LINK_CARD = `<div class="mig-card"><b>🔗 两台 myhi 网络互通？直接传更快</b>
+      <div class="mig-dim">同一局域网 / 都在 Tailscale 上时，不用下载再上传：点「生成迁移码」，复制到另一台 myhi 的 <b>＋ 新建任务 › 📦 从迁移包导入</b> 里粘贴，那台会自己来拉（多路并发、断了自动续传）。</div>
+      <button class="mig-btn2" id="mig-link" disabled style="margin-top:0.4rem">🔗 生成迁移码</button><div id="mig-link-st"></div></div>`;
+  function migLinkWire(box, body) {
+    const btn = box.querySelector('#mig-link'), st = box.querySelector('#mig-link-st');
+    btn.disabled = false;
+    btn.onclick = async () => {
+      const conv = !!box.querySelector('#mig-conv')?.checked, mem = !!box.querySelector('#mig-mem')?.checked;
+      btn.disabled = true; btn.textContent = '生成中…';
+      let r; try { r = await (await fetch('/api/migrate-link', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, conv, mem }) })).json(); } catch (e) { r = { ok: false, error: e.message }; }
+      if (!r.ok) { btn.disabled = false; btn.textContent = '🔗 生成迁移码'; st.innerHTML = '<div class="mig-warn">' + esc(r.error || '生成失败') + '</div>'; return; }
+      btn.style.display = 'none';
+      st.innerHTML = `<textarea id="mig-code" readonly rows="3" style="width:100%;box-sizing:border-box;margin-top:0.4rem;font-family:monospace;font-size:0.72rem;word-break:break-all">${esc(r.code)}</textarea>
+        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap"><button class="mig-btn2" id="mig-copy">📋 复制迁移码</button><button class="mig-btn2" id="mig-revoke">作废</button></div>
+        <div class="mig-dim" id="mig-link-p" style="margin-top:0.3rem">正在打包…</div>
+        <div class="mig-dim">🔒 迁移码等于这个包的提取码，2 小时内有效、对方拉完即作废；只发给自己的另一台电脑。</div>`;
+      const ta = st.querySelector('#mig-code');
+      st.querySelector('#mig-copy').onclick = async (ev) => {
+        try { await navigator.clipboard.writeText(r.code); } catch { ta.select(); document.execCommand('copy'); }
+        ev.target.textContent = '✓ 已复制';
+      };
+      st.querySelector('#mig-revoke').onclick = async () => {
+        await fetch('/api/migrate-link/' + r.id, { method: 'DELETE' }).catch(() => {});
+        st.innerHTML = '<div class="mig-dim">迁移码已作废。</div>'; btn.style.display = ''; btn.disabled = false; btn.textContent = '🔗 生成迁移码';
+      };
+      const p = st.querySelector('#mig-link-p');
+      while (document.body.contains(p)) {
+        let x; try { x = await (await fetch('/api/migrate-link/' + r.id)).json(); } catch { x = null; }
+        if (!document.body.contains(p)) break;
+        if (x && !x.ok) { p.innerHTML = '<span class="mig-warn">' + esc(x.error) + '</span>'; break; }
+        if (x) {
+          if (x.state === 'packing') p.textContent = '正在打包… 已写 ' + fmtSize(x.packed || 0) + '（可以先把迁移码粘到那台了，打好会自动开始传）';
+          else if (x.state === 'error') { p.innerHTML = '<span class="mig-warn">打包失败：' + esc(x.error) + '</span>'; break; }
+          else if (x.state === 'done') { p.innerHTML = '<b>✓ 对方已全部拉走</b>，到那台 myhi 上确认导入目录即可。'; break; }
+          else p.textContent = x.pulling || x.served ? `对方正在拉取… ${fmtSize(x.served)} / ${fmtSize(x.size)}（${Math.floor(x.served / x.size * 100)}%）` : `已打好（${fmtSize(x.size)}），等待另一台 myhi 粘贴迁移码…`;
+        }
+        await new Promise(ok => setTimeout(ok, 1500));
+      }
+    };
+  }
+
   window.openMigrateExport = async function(id) {
     const s = _allSessions.find(x => x.id === id) || {};
     const box = migSheet(`<h3>📦 迁移到另一台 myhi<button data-mig-close>✕</button></h3>
@@ -2290,6 +2332,7 @@
         <li>点下面「下载迁移包」，得到一个 <code>.myhipack</code> 文件</li>
         <li>用微信文件传输助手 / U 盘 / 网盘，把它传到另一台电脑</li>
         <li>在那台电脑打开 myhi 首页 → <b>＋ 新建任务</b> → <b>📦 从迁移包导入</b>，选这个文件</li></ol></div>
+      ${MIG_LINK_CARD}
       <div class="mig-dim" style="margin-bottom:0.5rem">🔒 迁移包里是项目原文件（和对话记录），请像保管项目代码一样保管，别发到公开群里。</div>
       <button class="mig-btn" id="mig-dl" disabled>⬇ 下载迁移包</button>
       <button class="mig-btn2" data-mig-close>取消</button>`);
@@ -2306,6 +2349,7 @@
       ${p.guard ? `<div class="mig-row"><span>🛡</span><div>隐私护栏配置（${p.guard.enabled ? '已开启' : '未开启'}，主体词典 ${p.guard.entities} 个）和假名映射表一起带走，新电脑上继续脱敏</div></div>` : ''}
       ${p.secrets.length ? `<div class="mig-row"><span>🔑</span><div><b>密钥不会带走</b>（${p.secrets.map(esc).join('、')}）<br><small>为了安全，密钥只留在这台电脑。到新电脑后在任务会话页「🔑 密钥」里重新录入。</small></div></div>` : ''}
       ${p.busy ? '<div class="mig-row mig-warn"><span>⚠️</span><div>AI 正在执行，建议等这一轮结束再导出，否则最后一轮对话可能不完整。</div></div>' : ''}`;
+    migLinkWire(box, { id });
     const btn = box.querySelector('#mig-dl'); btn.disabled = false;
     btn.onclick = () => {
       const conv = box.querySelector('#mig-conv')?.checked ? '1' : '0';
@@ -2320,12 +2364,46 @@
   window.openMigrateImport = function() {
     const box = migSheet(`<h3>📦 从迁移包导入<button data-mig-close>✕</button></h3>
       <div class="mig-intro">把另一台 myhi 导出的任务（<code>.myhipack</code> 文件）导入到这台电脑，导入后会生成新任务，项目文件和 AI 对话都在，可以接着做。<b>「打包全部任务」导出的总包</b>也在这里导入，会一次恢复所有项目。</div>
-      <div class="mig-card"><b>还没有迁移包？</b><div class="mig-dim">在原来那台电脑的 myhi 首页，点任务右边的 <b>⋯</b> → <b>📦 迁移到另一台 myhi</b> → 下载迁移包，再用微信 / U 盘 / 网盘传到这台电脑。</div></div>
-      <div class="mig-card" id="mig-step1"><b>① 选择迁移包</b><div style="margin-top:0.4rem"><input type="file" id="mig-file" accept="${'.myhipack'},application/gzip"></div>
+      <div class="mig-card"><b>还没有迁移包？</b><div class="mig-dim">在原来那台电脑的 myhi 首页，点任务右边的 <b>⋯</b> → <b>📦 迁移到另一台 myhi</b> → 下载迁移包，再用微信 / U 盘 / 网盘传到这台电脑；两台网络互通的话，在那里点 <b>🔗 生成迁移码</b>，粘到下面更快。</div></div>
+      <div class="mig-card" id="mig-pull"><b>① 粘贴迁移码</b>（两台 myhi 网络互通时，这台直接去那台拉）
+        <textarea id="mig-pcode" rows="2" placeholder="myhi1:…" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:0.4rem;font-family:monospace;font-size:0.72rem"></textarea>
+        <button class="mig-btn2" id="mig-pgo">开始拉取</button>
+        <div id="mig-pst" style="display:none"><div class="mig-bar"><div></div></div><span class="mig-dim" id="mig-pt">连接中…</span> <button class="mig-btn2" id="mig-pcancel" style="padding:0.15rem 0.6rem">取消</button></div></div>
+      <div class="mig-card" id="mig-step1"><b>① 或者：选择迁移包文件</b><div style="margin-top:0.4rem"><input type="file" id="mig-file" accept="${'.myhipack'},application/gzip"></div>
         <div id="mig-up" style="display:none"><div class="mig-bar"><div></div></div><span class="mig-dim" id="mig-up-t">上传中…</span></div></div>
       <div id="mig-step2"></div>
       <button class="mig-btn2" data-mig-close>取消</button>`);
     const step2 = box.querySelector('#mig-step2');
+    box.querySelector('#mig-pgo').onclick = async (ev) => {
+      const code = box.querySelector('#mig-pcode').value.trim();
+      const pst = box.querySelector('#mig-pst'), bar = pst.querySelector('.mig-bar > div'), t = box.querySelector('#mig-pt'), go = ev.target;
+      if (!code) { box.querySelector('#mig-pcode').focus(); return; }
+      go.disabled = true; pst.style.display = ''; step2.innerHTML = ''; bar.style.width = '0'; t.textContent = '连接中…';
+      let r; try { r = await (await fetch('/api/migrate-pull', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })).json(); } catch (e) { r = { ok: false, error: e.message }; }
+      if (!r.ok) { go.disabled = false; t.innerHTML = '<span class="mig-warn">' + esc(r.error) + '</span>'; return; }
+      const cancel = box.querySelector('#mig-pcancel'); cancel.style.display = '';
+      let stopped = false;
+      cancel.onclick = () => { stopped = true; fetch('/api/migrate-pull/' + r.id, { method: 'DELETE' }).catch(() => {}); go.disabled = false; cancel.style.display = 'none'; t.textContent = '已取消'; };
+      const STATE = { connecting: '正在连接源 myhi…', waiting: '源 myhi 正在打包…', verifying: '校验中…' };
+      while (!stopped) {
+        await new Promise(ok => setTimeout(ok, 1000));
+        if (!document.body.contains(t)) { if (!stopped) fetch('/api/migrate-pull/' + r.id, { method: 'DELETE' }).catch(() => {}); return; }
+        let x; try { x = await (await fetch('/api/migrate-pull/' + r.id)).json(); } catch { continue; }
+        if (stopped) return;
+        if (!x.ok || x.state === 'error' || x.state === 'canceled') { go.disabled = false; cancel.style.display = 'none'; t.innerHTML = '<span class="mig-warn" style="white-space:pre-wrap">' + esc(x.error || '拉取失败') + '</span>'; return; }
+        if (x.state === 'downloading') {
+          bar.style.width = (x.size ? x.got / x.size * 100 : 0) + '%';
+          t.textContent = `从「${x.from || '源 myhi'}」拉取中… ${fmtSize(x.got)} / ${fmtSize(x.size)}${x.speed ? '，' + fmtSize(x.speed) + '/s' : ''}${x.retries ? `（断线重连 ${x.retries} 次）` : ''}`;
+        } else if (x.state === 'waiting') t.textContent = STATE.waiting + (x.packed ? ' 已写 ' + fmtSize(x.packed) : '');
+        else if (x.state === 'ready') {
+          bar.style.width = '100%'; cancel.style.display = 'none';
+          t.textContent = `已拉取 ${fmtSize(x.size)}${x.speed ? '（平均 ' + fmtSize(x.speed) + '/s）' : ''}，请确认下面的信息`;
+          const rr = { token: x.token, manifest: x.manifest, userDir: x.userDir };
+          if (x.manifest?.myhiBundle) showBundleConfirm(step2, rr); else showMigrateConfirm(step2, rr);
+          return;
+        } else t.textContent = STATE[x.state] || x.state;
+      }
+    };
     box.querySelector('#mig-file').onchange = (ev) => {
       const f = ev.target.files[0]; if (!f) return;
       const up = box.querySelector('#mig-up'), bar = up.querySelector('.mig-bar > div'), t = box.querySelector('#mig-up-t');
@@ -2389,6 +2467,7 @@
         <li>点下面「下载总迁移包」，得到一个 <code>.myhipack</code> 文件</li>
         <li>用 U 盘 / 网盘 / 微信，把它传到另一台电脑</li>
         <li>在那台电脑的 myhi 首页 → <b>＋ 新建任务</b> → <b>📦 从迁移包导入</b>，选这个文件，选好放在哪个根目录，一次导入全部</li></ol></div>
+      ${MIG_LINK_CARD}
       <div class="mig-dim" style="margin-bottom:0.5rem">🔒 包里是所有项目的原文件（和对话记录），请像保管项目代码一样保管。</div>
       <button class="mig-btn" id="mig-dl" disabled>⬇ 下载总迁移包</button>
       <button class="mig-btn2" data-mig-close>取消</button>`);
@@ -2415,6 +2494,7 @@
       <div class="mig-row"><span>🧠</span><label style="cursor:pointer"><input type="checkbox" id="mig-mem" ${memN ? 'checked' : 'disabled'}> 带上项目记忆（${memN} 个文件）</label></div>
       ${secrets.length ? `<div class="mig-row"><span>🔑</span><div><b>密钥不会带走</b>（${secrets.map(esc).join('、')}）<br><small>到新电脑后在各任务会话页「🔑 密钥」里重新录入。</small></div></div>` : ''}
       ${busy ? '<div class="mig-row mig-warn"><span>⚠️</span><div>有任务的 AI 正在执行，建议等它这一轮结束再打包，否则最后一轮对话可能不完整。</div></div>' : ''}`;
+    migLinkWire(box, { all: true });
     const btn = box.querySelector('#mig-dl'); btn.disabled = false;
     btn.onclick = () => {
       const conv = box.querySelector('#mig-conv')?.checked ? '1' : '0';
