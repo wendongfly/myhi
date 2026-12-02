@@ -2,6 +2,12 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.237 — 会议纪要不全、不按要求整理 / Minutes truncation fix
+
+四个叠加的根因：① 走网关时单次输出上限写死 8000，长纪要写到一半就停，代码不看 `stop_reason / finish_reason` 把半截当整篇存——现在**续写直到真正结束**；② 逐字稿 >1.5 万字先按 12000 字分段压缩再汇总、超 15 万字直接截尾——改为**完整分段送整理**不丢细节；③ 分段提炼时没带使用人的整理要求——现在每段都带上；④ 要求放提示词开头易被后半段指令冲淡——移到更稳的位置。
+
+Minutes: raise the hardcoded 8000-token gateway output cap and continue until stop reason, stop pre-compressing long transcripts (details were lost), and carry the user's formatting requirements into every segment. **需重启 server**。改：`src/minutes.js`
+
 ## 1.3.236 — 会议纪要识别失败可直接重试 / Retry minutes transcription
 
 - 识别失败 / 取消且还没有逐字稿时，失败原因后直接给「重新识别」按钮 + 说明卡片（录音已保存、无需重传、可填发言人数），用原录音从第二步重来；有逐字稿时走原有「重新识别 / 重新整理」。**需重启 server**。改：`src/minutes.js` `public/minutes.html`

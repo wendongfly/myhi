@@ -24,7 +24,6 @@ const root = () => join(homedir(), '.myhi', 'minutes');
 const day = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const AUDIO_EXT = new Set(['.mp3', '.m4a', '.wav', '.aac', '.amr', '.ogg', '.opus', '.webm', '.mp4', '.flac', '.wma', '.mov', '.3gp']);
 export const MAX_AUDIO = 1024 ** 3;   // 1GB
-const MAX_PROMPT_CHARS = 150_000;     // 2 小时会议的逐字稿约 3~4 万字，留足余量
 
 // 语音服务地址：环境变量 ASR_URL 或 ~/.myhi/asr.json（同语音输入）；可填多个（逗号分隔），依次尝试
 export function asrUrls() {
@@ -240,64 +239,105 @@ function transcriptBody(job) {
   return lines.map((l) => `${l.t != null ? `**[${fmtTime(l.t)}]** ` : ''}${l.who ? `**${l.who}**：` : ''}${l.text}`).join('\n\n') + '\n';
 }
 
-const MINUTES_PROMPT = (job, transcript, v) => `下面是一场会议的逐字稿（语音自动转写，可能有错别字和口语重复；「发言人N」是自动区分的说话人，有真名的已替换）。请整理成正式的会议纪要。
-
-会议名称：${job.title}
-会议时间：${job.meetingDate}
-${v.attendees ? `参会人：${v.attendees}\n` : ''}${v.focus ? `\n使用人的整理要求（最优先；和下面默认要求冲突时以这里为准，比如只要某几部分、换结构、换语气）：\n${v.focus}\n` : ''}
-默认要求：
-1. 用 Markdown 输出，结构如下（没有内容的部分写「无」，不要删掉标题）：
-   # 会议纪要：${job.title}
+// 使用人的要求放在提示词最后（紧挨着输出），并明确它压过默认格式：
+//   以前要求放在开头、后面跟着一套「不要删掉标题」的默认格式和几万字逐字稿，模型读完往往按默认格式写，要求被冲淡
+const DEFAULT_FORMAT = (job) => `   # 会议纪要：${job.title}
    - 时间 / 参会人（逐字稿里能确认的）
    ## 会议概要（3~5 句话）
    ## 议题与讨论（按议题分小节；每个议题写清各方主要观点，注明是谁说的）
    ## 决议事项（会上明确定下来的）
    ## 待办事项（表格：| 事项 | 负责人 | 截止时间 | 备注 |；负责人、截止时间会上没说就写「待定」）
-   ## 待确认问题（会上没定下来、需要后续确认的）
-2. 只写逐字稿里有依据的内容，不编造；数字、日期、金额、人名、项目名保持原样；明显的转写错别字按上下文改正。
-3. 去掉寒暄、口头禅和与会议无关的闲聊。
-4. 直接输出纪要正文，不要任何解释。
+   ## 待确认问题（会上没定下来、需要后续确认的）`;
+const MINUTES_PROMPT = (job, transcript, v, { fromPoints = false } = {}) => `下面是一场会议的${fromPoints ? '分段要点（逐字稿较长，已按时间顺序分段提炼）' : '逐字稿（语音自动转写，可能有错别字和口语重复；「发言人N」是自动区分的说话人，有真名的已替换）'}。请整理成会议纪要。
 
-逐字稿：
+会议名称：${job.title}
+会议时间：${job.meetingDate}
+${v.attendees ? `参会人：${v.attendees}\n` : ''}
+${fromPoints ? '分段要点' : '逐字稿'}：
 ---
 ${transcript}
----`;
+---
+
+通用规则：
+1. 用 Markdown 输出，直接输出纪要正文，不要任何解释。
+2. 只写有依据的内容，不编造；数字、日期、金额、人名、项目名保持原样；明显的转写错别字按上下文改正。
+3. 去掉寒暄、口头禅和与会议无关的闲聊。
+4. 覆盖整场会议：从开头到结尾的内容都要体现，不能只写前面部分${fromPoints ? '；上面每一段要点都要写进纪要' : ''}。内容多就写长，不要为了简短省略后半场。
+${v.focus ? `
+默认格式（仅供参考：只在下面使用人的要求没提到的方面使用；要求里没要的部分可以不写）：
+${DEFAULT_FORMAT(job)}
+
+★ 使用人的整理要求（最优先，结构、范围、详略、语气、分组方式都以它为准，和默认格式冲突时一律按它来）：
+${v.focus}
+
+输出前逐条核对：上面要求里的每一点都做到了吗？` : `
+格式（没有内容的部分写「无」）：
+${DEFAULT_FORMAT(job)}`}`;
 
 // ── 调大模型写纪要 ──────────────────────────────────────────────────────────
 //   有网关（且配了具体模型）：直接调网关，不经 Claude Code——省掉 CLI 启动和工具环境，长文更稳
 //   没网关：claude --print，关掉工具（纯文字整理），每次最多 20 分钟
 const CALL_TIMEOUT = 20 * 60_000;
 const SYS = '你是会议纪要整理助手。只根据给出的会议内容整理，不编造，用中文输出，直接给结果。';
+const MAX_OUT = 16000;      // 单次输出上限（token）；以前 8000，长会议的完整纪要写不下
+const MAX_CONTINUE = 4;     // 写到上限被截断时，最多再续写几次
 async function gatewayChat(prompt, model) {
   const gw = resolveGateway();
   let protos = null;
   try { protos = (await listGatewayModels()).models?.find((m) => m.id === model)?.protocols || null; } catch {}
   const useOpenAI = protos ? !protos.includes('anthropic') : false;
   const url = gw.baseUrl.replace(/\/+$/, '') + (useOpenAI ? '/v1/chat/completions' : '/v1/messages');
-  const body = useOpenAI
-    ? { model, max_tokens: 8000, messages: [{ role: 'system', content: SYS }, { role: 'user', content: prompt }] }
-    : { model, max_tokens: 8000, system: SYS, messages: [{ role: 'user', content: prompt }] };
-  const t0 = Date.now();
-  const r = await request(url, {
-    method: 'POST', timeout: CALL_TIMEOUT, body: JSON.stringify(body), label: '网关',
-    headers: { 'content-type': 'application/json', 'x-api-key': gw.apiKey, authorization: 'Bearer ' + gw.apiKey, 'anthropic-version': '2023-06-01' },
-  }).catch((e) => { throw new Error(`${e.message}（模型 ${model}，已等 ${Math.round((Date.now() - t0) / 1000)} 秒）`); });
-  if (r.status >= 400) throw new Error(`网关返回 HTTP ${r.status}：${(r.json?.error?.message || r.text || '').slice(0, 200)}`);
-  const text = useOpenAI ? String(r.json?.choices?.[0]?.message?.content || '') : (r.json?.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('');
-  if (!text.trim()) throw new Error(`模型 ${model} 没有返回内容`);
-  return text.trim();
+  const call = async (messages, maxTokens) => {
+    const body = useOpenAI
+      ? { model, max_tokens: maxTokens, messages: [{ role: 'system', content: SYS }, ...messages] }
+      : { model, max_tokens: maxTokens, system: SYS, messages };
+    const t0 = Date.now();
+    const r = await request(url, {
+      method: 'POST', timeout: CALL_TIMEOUT, body: JSON.stringify(body), label: '网关',
+      headers: { 'content-type': 'application/json', 'x-api-key': gw.apiKey, authorization: 'Bearer ' + gw.apiKey, 'anthropic-version': '2023-06-01' },
+    }).catch((e) => { throw new Error(`${e.message}（模型 ${model}，已等 ${Math.round((Date.now() - t0) / 1000)} 秒）`); });
+    if (r.status >= 400) {
+      const msg = (r.json?.error?.message || r.text || '').slice(0, 200);
+      // 有的模型 / 网关单次输出上限更小：按它的上限退回 8000 再来一次
+      if (r.status === 400 && maxTokens > 8000 && !CONTEXT_ERR.test(msg) && /max_tokens|max_output|maximum|too large|exceed/i.test(msg)) return call(messages, 8000);
+      throw new Error(`网关返回 HTTP ${r.status}：${msg}`);
+    }
+    const text = useOpenAI ? String(r.json?.choices?.[0]?.message?.content || '') : (r.json?.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('');
+    const cut = useOpenAI ? r.json?.choices?.[0]?.finish_reason === 'length' : r.json?.stop_reason === 'max_tokens';
+    return { text, cut, maxTokens };
+  };
+  // 写到上限被截断（以前没检查，半截当成整篇存下来 = 「后面缺很多」）：让模型从断开处接着写，拼起来
+  let out = '', maxTokens = MAX_OUT, cut = true, rounds = 0;
+  const first = await call([{ role: 'user', content: prompt }], maxTokens);
+  out = first.text; cut = first.cut; maxTokens = first.maxTokens;
+  while (cut && rounds < MAX_CONTINUE && out.trim()) {
+    rounds++;
+    const msgs = [{ role: 'user', content: prompt }, { role: 'assistant', content: out },
+      { role: 'user', content: '上面的输出因长度限制在中途断开了。请从断开的地方直接接着写（不要重复已经写过的内容，不要加任何说明），一直写到全部完成。' }];
+    const r = await call(msgs, maxTokens);
+    out += r.text; cut = r.cut;
+  }
+  if (!out.trim()) throw new Error(`模型 ${model} 没有返回内容`);
+  return { text: out.trim(), continued: rounds, truncated: cut };
 }
+// 模型 / 网关报「输入超过上下文」：这时才退回分段处理
+const CONTEXT_ERR = /prompt is too long|context.{0,20}(length|window|limit)|maximum context|too many (input )?tokens|input (is )?too long|context_length_exceeded|exceeds? the (model'?s? )?(maximum|max)|上下文.{0,6}(超|过长|长度)/i;
+export const isContextError = (e) => CONTEXT_ERR.test(String(e?.message || e || ''));
+
 function runClaude(prompt, { model, timeout = CALL_TIMEOUT } = {}) {
   return new Promise((resolve, reject) => {
     const launcher = findClaude();
     const args = [...launcher.preArgs, '--print', '--tools', '', '--system-prompt', SYS, ...(model ? ['--model', model] : []), ...gatewaySettingsArgs()];
     const t0 = Date.now();
-    const child = spawn(launcher.command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...buildBaseClaudeEnv(), NO_COLOR: '1' }, timeout, windowsHide: true });
+    // 单次输出上限调大：默认上限下长会议的纪要会被截在半中间
+    const child = spawn(launcher.command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...buildBaseClaudeEnv(), NO_COLOR: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS || '32000' }, timeout, windowsHide: true });
     let out = '', err = '';
     child.stdout.on('data', (d) => { out += d.toString(); });
     child.stderr.on('data', (d) => { err += d.toString(); });
     child.on('error', reject);
     child.on('close', (code, signal) => {
+      // 出错时 claude 也可能往 stdout 打一句报错（如「Prompt is too long」）：不能当成纪要存下来
+      if (code !== 0 && CONTEXT_ERR.test(out + ' ' + err)) return reject(new Error('输入超过模型上下文：' + (out.trim() || err.trim()).slice(0, 200)));
       if (code === 0 || out.trim()) return resolve(out.trim());
       const secs = Math.round((Date.now() - t0) / 1000);
       const tail = err.trim().split('\n').slice(-3).join(' ').slice(0, 300);
@@ -308,12 +348,15 @@ function runClaude(prompt, { model, timeout = CALL_TIMEOUT } = {}) {
     child.stdin.end(prompt, 'utf8');
   });
 }
+/** 返回 { text, continued(续写了几次), truncated(续写完还是没写完) } */
 async function llm(prompt, model) {
-  return resolveGateway().baseUrl && model ? gatewayChat(prompt, model) : runClaude(prompt, { model });
+  if (resolveGateway().baseUrl && model) return gatewayChat(prompt, model);
+  return { text: await runClaude(prompt, { model }), continued: 0, truncated: false };
 }
 
-// 长逐字稿分段：每段约 12000 字先提炼要点，再汇总成纪要——单次输入短，不会超时，也更快
-const CHUNK_CHARS = 12000;
+// 默认整场逐字稿一次交给模型（4 小时的会也就 10 万 token 上下，现在的模型放得下）：细节和使用人的要求都不经过「先压缩成要点」的二手加工。
+// 只有模型明确报「上下文超长」（网关上配了小上下文的模型）才退回分段：每段约 30000 字按时间顺序提炼，再汇总
+const CHUNK_CHARS = 30000;
 function chunkTranscript(text) {
   if (text.length <= CHUNK_CHARS * 1.25) return [text];
   const out = []; let cur = '';
@@ -322,20 +365,29 @@ function chunkTranscript(text) {
     cur += (cur ? '\n\n' : '') + para;
   }
   if (cur) out.push(cur);
+  // 最后剩的零头（不到三成）并进前一段：单独一段既多一次调用，汇总时也显得单薄
+  if (out.length > 1 && out.at(-1).length < CHUNK_CHARS * 0.3) {
+    const tail = out.pop();
+    out[out.length - 1] += '\n\n' + tail;
+  }
   return out;
 }
-const CHUNK_PROMPT = (job, part, i, n) => `下面是会议「${job.title}」逐字稿的第 ${i}/${n} 段（语音自动转写，可能有错别字；「发言人N」是自动区分的说话人，有真名的已替换）。请提炼这一段的要点，供之后汇总成会议纪要：
-- 讨论了哪些议题，各方主要观点（注明是谁说的）
+const CHUNK_PROMPT = (job, part, i, n, v) => `下面是会议「${job.title}」逐字稿的第 ${i}/${n} 段（语音自动转写，可能有错别字；「发言人N」是自动区分的说话人，有真名的已替换）。之后会把各段的提炼结果汇总成会议纪要，所以这一段的内容要提炼完整：
+
+- 按时间顺序，讨论了哪些议题，每个议题各方的观点和理由（注明是谁说的）
 - 明确做出的决定
 - 布置的待办（事项、负责人、时间，没说的写「待定」）
-- 提到的关键数字、日期、金额、人名、项目名（保持原样）
+- 提到的所有数字、日期、金额、人名、项目名（保持原样）
 - 没有定下来的问题
-只写这一段里有依据的内容，用 Markdown 要点列表，不要寒暄和闲聊。
-
+只写这一段里有依据的内容，用 Markdown，去掉寒暄和闲聊；宁可详细，不要只写一句话概括。
+${v.attendees ? `\n参会人：${v.attendees}\n` : ''}
 逐字稿第 ${i}/${n} 段：
 ---
 ${part}
----`;
+---${v.focus ? `
+
+★ 使用人对最终纪要的要求（提炼时就照它保留需要的内容和细节，比如要按人整理就保留每个人说了什么、要数字就保留所有数字）：
+${v.focus}` : ''}`;
 
 /**
  * 按使用人的要求生成一版纪要（不覆盖之前的版本）。立即返回新版本，生成在后台跑，页面轮询。
@@ -361,25 +413,46 @@ export function summarize(job, { attendees = '', focus = '' } = {}) {
 async function runVersion(job, v) {
   let transcript = transcriptBody(job);
   const notes = [];
-  if (transcript.length > MAX_PROMPT_CHARS) { transcript = transcript.slice(0, MAX_PROMPT_CHARS); notes.push(`逐字稿太长，只用了前 ${MAX_PROMPT_CHARS} 字生成纪要`); }
   const model = sceneModel('minutes') || sceneModel('main') || '';
   const step = (stage, progress) => { v.stage = stage; v.progress = progress; job.stage = `第 ${v.n} 版：${stage}`; save(job); };
   try {
+    // 先整场一次处理
+    let first = null;
+    try {
+      step('AI 通读整场会议、整理纪要中…', 0.1);
+      first = await llm(MINUTES_PROMPT(job, transcript, v), model);
+    } catch (e) {
+      if (!isContextError(e) || chunkTranscript(transcript).length < 2) throw e;
+      notes.push('这个模型一次读不下整场会议，已改为分段提炼再汇总（细节可能比整场处理少；可在设置里给「会议纪要」换一个上下文更大的模型）');
+    }
+    if (first) {
+      if (v.status === 'cancelled') return;
+      if (first.truncated) notes.push(`纪要很长，续写 ${first.continued} 次后仍没写完，结尾可能不全；可以在整理要求里让它精简些再生成一版`);
+      v.markdown = first.text; v.continued = first.continued || 0;
+      v.model = (model || 'Claude Code 默认') + (resolveGateway().baseUrl && model ? '（经网关）' : '（经 Claude Code）');
+      v.status = 'done'; v.stage = ''; v.progress = 1; v.notes = notes;
+      return;
+    }
     const parts = chunkTranscript(transcript);
     if (parts.length > 1) {
       // 先分段提炼要点，再把各段要点当成「逐字稿」交给汇总
       const pts = [];
       for (let i = 0; i < parts.length; i++) {
         if (v.status === 'cancelled') return;
-        step(`AI 提炼要点中（第 ${i + 1}/${parts.length} 段）…`, i / (parts.length + 1));
-        pts.push(`### 第 ${i + 1} 段要点\n${await llm(CHUNK_PROMPT(job, parts[i], i + 1, parts.length), model)}`);
+        step(`AI 按你的要求提炼中（第 ${i + 1}/${parts.length} 段）…`, i / (parts.length + 1));
+        const r = await llm(CHUNK_PROMPT(job, parts[i], i + 1, parts.length, v), model);
+        if (r.truncated) notes.push(`第 ${i + 1} 段的提炼太长，续写后仍没写完，这一段可能有遗漏`);
+        pts.push(`### 第 ${i + 1}/${parts.length} 段\n${r.text}`);
       }
-      transcript = '（逐字稿较长，下面是按时间顺序分段提炼的要点）\n\n' + pts.join('\n\n');
+      transcript = pts.join('\n\n');
       step('AI 汇总纪要中…', parts.length / (parts.length + 1));
     }
-    const md = await llm(MINUTES_PROMPT(job, transcript, v), model);
+    const r = await llm(MINUTES_PROMPT(job, transcript, v, { fromPoints: parts.length > 1 }), model);
     if (v.status === 'cancelled') return;   // 生成途中取消了：结果不要了
+    if (r.truncated) notes.push(`纪要很长，续写 ${r.continued} 次后仍没写完，结尾可能不全；可以在整理要求里让它精简些再生成一版`);
+    const md = r.text;
     v.markdown = md;
+    v.continued = r.continued || 0;
     v.model = (model || 'Claude Code 默认') + (resolveGateway().baseUrl && model ? '（经网关）' : '（经 Claude Code）');
     v.status = 'done'; v.stage = ''; v.progress = 1; v.notes = notes;
   } catch (e) {
