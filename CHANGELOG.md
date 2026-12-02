@@ -6,7 +6,7 @@
 
 - **休眠 ≠ 终止**：新「休眠」只结束 claude 进程释放内存，任务 / 聊天记录 / 设置 / 标签全保留，下一条消息自动 `--resume` 接上原对话；「终止」仍是从列表删除。背景：AI 会话两轮之间 claude 进程常挂（实测 6 进程 69 小时 1.1GB）。
 - **自动休眠**：config.json `idleHibernateHours`（默认关，>0 生效），server 定期把闲置超时的 AI 会话转休眠。
-- **对话记录保留天数**：config.json `transcriptRetentionDays`，到期清理旧对话记录（配合 Claude Code 自身 30 天清理语义）。
+- **AI 对话记录保留天数**：可调天数写进 `~/.claude/settings.json`（Claude Code 自身的 `cleanupPeriodDays`，改前备份、终端里直接用的 claude 也生效），任务列表会提示「再过 N 天不用，AI 会忘记这段对话」。
 - **终止文案改准确**：确认弹窗写清「终止」会删什么、怎么恢复。
 
 Idle AI sessions now hibernate (free the claude process, keep task & transcript, auto-resume on next message), with optional auto-hibernate after N idle hours and transcript retention days. **需重启 server**。改：`src/agent.js` `src/server.js` `public/index.html`
