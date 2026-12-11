@@ -21,21 +21,30 @@ const PLAN_REVIEW_PROMPT = [
   '你只能阅读和给建议，不能读文件、不能执行命令。',
 ].join('');
 
+// 长回复「✨ 要点」：把另一个 AI 的长回复压成几行要点（不是解释某段话）
+const DIGEST_PROMPT = [
+  '你是 myhi 的阅读助手。另一个 AI 刚给用户回了一大段话，用户看着累，想先看要点。',
+  '请用简体中文提炼 3 到 6 条要点，每条一行、以 - 开头、尽量一句话说完：结论 / 做了什么 / 结果怎样 / 需要用户做或确认的事放在最前面；',
+  '保留关键的数字、文件名、命令和原词，不要复述细节，不要加开场白和总结语，不要编造原文没有的内容，原文就很短时可以只写一两条。',
+  '你只能阅读和概括，不能读文件、不能执行命令。',
+].join('');
+
 const MAX_CTX = 3000, MAX_SEL = 2000, MAX_Q = 1000, MAX_HISTORY = 6;
 const MAX_PLAN = 40000;   // 方案审批「AI 帮我看重点」：整份方案都要看到
 const TIMEOUT_MS = 3 * 60 * 1000;
 const clip = (s, n) => { s = String(s || '').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-function buildPrompt({ title, userAsk, context, selection, question, history, plan }) {
+function buildPrompt({ title, userAsk, context, selection, question, history, plan, reply }) {
   const parts = [];
   if (title) parts.push(`【任务】${clip(title, 100)}`);
   if (plan) parts.push(`【AI 提交的方案（等用户审批）】\n${clip(plan, MAX_PLAN)}`);
+  if (reply) parts.push(`【那个 AI 的完整回复】\n${clip(reply, MAX_PLAN)}`);
   if (userAsk) parts.push(`【用户当时给那个 AI 的需求】\n${clip(userAsk, 1000)}`);
   if (context) parts.push(`【那个 AI 的回复（节选）】\n${clip(context, MAX_CTX)}`);
   if (selection) parts.push(`【用户选中、想弄懂的内容】\n${clip(selection, MAX_SEL)}`);
   const hist = (Array.isArray(history) ? history : []).slice(-MAX_HISTORY);
   if (hist.length) parts.push('【之前在这里的问答】\n' + hist.map(h => `问：${clip(h.q, 500)}\n答：${clip(h.a, 1200)}`).join('\n\n'));
-  parts.push(`【用户的问题】\n${clip(question, plan ? 2000 : MAX_Q) || '请解释选中的内容是什么意思。'}`);
+  parts.push(`【用户的问题】\n${clip(question, plan || reply ? 2000 : MAX_Q) || '请解释选中的内容是什么意思。'}`);
   return parts.join('\n\n');
 }
 
@@ -57,7 +66,7 @@ export function askAside(session, req, { model, onText }) {
   const run = (withModel) => new Promise((resolve) => {
     const launcher = findClaude();
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-      '--no-session-persistence', '--tools', '', '--system-prompt', req.plan ? PLAN_REVIEW_PROMPT : ASIDE_SYSTEM_PROMPT];
+      '--no-session-persistence', '--tools', '', '--system-prompt', req.plan ? PLAN_REVIEW_PROMPT : req.reply ? DIGEST_PROMPT : ASIDE_SYSTEM_PROMPT];
     if (withModel) args.push('--model', withModel);
     args.push(...gatewaySettingsArgs());
     try {

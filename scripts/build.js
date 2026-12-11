@@ -48,10 +48,13 @@ for (const [pkg, dst, files] of [
   ['xterm', 'xterm', ['lib/xterm.js', 'css/xterm.css', 'LICENSE']],
   ['xterm-addon-fit', 'xterm-fit', ['lib/xterm-addon-fit.js', 'LICENSE']],
   ['xterm-addon-web-links', 'xterm-links', ['lib/xterm-addon-web-links.js', 'LICENSE']],
+  // Word 预览（文件面板按需加载）
+  ['docx-preview', 'docx-preview', ['dist/docx-preview.min.js', 'LICENSE']],
+  ['jszip', 'jszip', ['dist/jszip.min.js', 'LICENSE.markdown']],
 ]) {
   for (const rel of files) {
     const from = join(root, 'node_modules', pkg, rel);
-    if (!existsSync(from)) throw new Error(`缺少 ${pkg}/${rel}：先 npm install（xterm 在 devDependencies 里）`);
+    if (!existsSync(from)) throw new Error(`缺少 ${pkg}/${rel}：先 npm install（xterm / docx-preview / jszip 在 devDependencies 里）`);
     const to = join(root, 'dist', 'lib', dst, rel);
     mkdirSync(dirname(to), { recursive: true });
     copyFileSync(from, to);

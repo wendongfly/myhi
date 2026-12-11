@@ -623,6 +623,28 @@ export class AgentSession extends EventEmitter {
       '📭 这个任务很久没用，Claude Code 已自动清理了它之前的 AI 对话记录（默认保留 30 天），AI 不记得之前聊过的内容。已自动开始新对话来处理你这条消息；项目文件不受影响，需要的话把背景再简单交代一下即可' });
   }
 
+  // 刚换的模型这台电脑用不了：Claude Code 报「There's an issue with the selected model (X). It may not exist or you may not
+  // have access to it」/「The model X is not available on your … deployment」（接口 404：账号 / 订阅没开通、网关没配这个模型、
+  // 或 Claude Code 太旧把别名解析成了已下线的型号）。以前任务就卡在这个模型上，每发一条都报同样的英文错。
+  // 现在：退回换之前的模型、落盘，并用中文说明原因；刚才那条消息没执行，提示用户重发。换后第一轮成功就不再盯着。
+  _revertUnavailableModel(msg) {
+    const sw = this._modelSwitch;
+    const text = String(msg.result || '');
+    if (!msg.is_error || !/issue with the selected model|is not available on your .*deployment|model_not_found|not_found_error[\s\S]*model/i.test(text)) {
+      if (!msg.is_error) this._modelSwitch = null;   // 新模型正常回答了
+      return;
+    }
+    this._modelSwitch = null;
+    if (this.modelId !== sw.to) return;   // 期间又换过
+    this.modelId = sw.from;
+    this.emit('settings-changed');
+    if (this._proc) { this._expectExit = true; try { this._proc.kill('SIGTERM'); } catch {} this._proc = null; }   // 下一轮用退回的模型重启
+    const eff = sw.from || sceneModel('main');
+    this.emit('agent:message', { type: 'system', subtype: 'info', modelReverted: { modelId: sw.from },
+      message: `⚠ 这台电脑用不了模型「${sw.to}」（接口回复：模型不存在或没有使用权限），已自动换回${sw.from ? `「${sw.from}」` : `默认模型${eff ? `（${eff}）` : ''}`}，刚才那条消息没有执行，请重新发送。`
+        + `常见原因：① 登录的 Claude 账号 / 订阅没开通这个模型；② 走了大模型网关，网关上没配这个模型（在网关后台加上，或从模型列表里选网关有的）；③ 这台电脑的 Claude Code 版本太旧，可在设置里升级 Claude 后再试。` });
+  }
+
   _modelPlan() {
     const main = this.modelId || sceneModel('main');
     const plan = sceneModel('plan');
@@ -976,7 +998,10 @@ export class AgentSession extends EventEmitter {
     const modelMatch = prompt.match(/^\/model\s+(\S+)/);
     if (modelMatch) {
       // default = 不指定，回到场景配置的主会话默认（再没有就是 Claude Code 自己的默认）
+      const before = this.modelId;
       this.modelId = modelMatch[1] === 'default' ? null : modelMatch[1];
+      // 记下换之前的：新模型这台电脑用不了时自动退回（见 result 处理 _revertUnavailableModel）
+      this._modelSwitch = this.modelId !== before ? { from: before, to: this.modelId } : null;
       this.emit('settings-changed');   // 让 SessionManager 落盘：重启后还用这个模型
       if (this._proc) {
         this._expectExit = true; try { this._proc.kill('SIGTERM'); } catch {}
@@ -1339,6 +1364,7 @@ export class AgentSession extends EventEmitter {
     // When a result arrives the query is done
     if (msg.type === 'result') {
       if (this._slashTimeout) { clearTimeout(this._slashTimeout); this._slashTimeout = null; }
+      if (this._modelSwitch) this._revertUnavailableModel(msg);
       this._stopStallWatchdog();
       // 本轮是「干净收尾」还是被中断/出错收尾 —— 决定要不要自动接力下一条草稿。
       // 必须在 _interrupted 被清掉之前抓下来。

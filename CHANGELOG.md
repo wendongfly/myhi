@@ -2,6 +2,28 @@
 
 最新版本在上。This project follows the npm package versions of `@wendongfly/myhi`.
 
+## 1.3.243 — 长回复要点 / 朗读 + 多项升级修复 / Reply key points & read-aloud, upgrade fixes
+
+- **长回复「✨ 要点」**：超过约 500 字的 AI 回复下方出按钮，用「问一问」的场景模型压成 3～6 条要点，显示在回复最上方；不进当前会话、按内容缓存在浏览器里，刷新 / 回放直接显示不重复花钱。
+- **「🔊 朗读」**：浏览器自带语音合成（不上传、不花钱），按句切块念，代码块和链接略过；要点框里可只念要点。
+- **md 预览「📄 复制全部」**：文件查看 / 编辑窗口一键复制全文（含未保存的修改）。
+- **问答弹窗**：没有选项的问题可以直接填写；标了多选的题按复选处理。
+- **非 root 服务的网页升级**（如 LXC 容器里用 systemd 服务用户运行）：服务用户写不了全局 npm 目录时，走 root 拥有、只接受固定参数的升级助手 + 一条 sudoers 免密；`myhi service install` 自动配置，已装的机器执行一次 `sudo myhi service upgrade-helper`。没有助手时，升级失败会直接给出手工修复命令。
+- **切到不可用的模型自动退回**原模型并说明原因。
+- **Windows 升级失败自动回滚**：daemon 升级前备份安装目录、清理上次残留、结束仍占用安装目录的进程；npm 失败导致安装不完整时从备份恢复。
+- **纪要 / 出图页**：断线时自动重试，删除重试后 404 视为已删除。
+
+Long replies get an on-demand key-points digest and browser read-aloud; "copy all" in the file viewer; free-text and multi-select answers in the question dialog; web upgrade for non-root service installs; automatic fallback when a selected model is unavailable; Windows upgrade rollback; retries in the minutes / studio pages. **需重启 server / restart required.**
+
+## 1.3.242 — 问一问历史 / 收藏 + Word 预览与「让 AI 改」/ Ask history, Word preview & AI edit
+
+- **问一问 / 解释的历史和收藏**：存服务端 `~/.myhi/asides/`（0600，按人分开），普通 30 天 + 每人 200 段滚动清理，⭐ 收藏永久；可接着追问、搜索；迁移包会带上自己的收藏。
+- **Word 预览**：文件面板里 .docx 直接预览（docx-preview + jszip，首次打开 Word 才加载）。
+- **让 AI 改 Word**：选中一段写要求，交给当前任务的 AI 用 python-docx 直接改原文件、保留格式；改前自动备份到 `~/.myhi/file-bak/`（每文件 10 份），「↩ 撤销」可任选一版恢复。
+- **手机选中工具条**避开系统的复制菜单，不再被挡住。
+
+Ask/explain history with favorites; in-browser .docx preview; let the AI edit a Word file in place with automatic backups and undo. **需重启 server / restart required.**
+
 ## 1.3.240 — 两台 myhi 直接互传迁移包 / Direct transfer between two myhi servers
 
 - **迁移码**：任务 ⋯ →「迁移到另一台 myhi」/「打包全部任务」里点「🔗 生成迁移码」，源机先把迁移包打到本机暂存；迁移码 = 地址候选 + 一次性票据 + HTTPS 证书指纹，源机页面可看打包 / 拉取进度、可作废。

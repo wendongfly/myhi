@@ -1,7 +1,8 @@
 // 升级后校验安装是否完整。npm 被中断、Windows 上文件被锁（EBUSY）、杀毒软件（360 等）拦截，
 // 都会留下缺文件的半成品——带着它重启，新进程起不来，服务就挂了（测试机缺 dist/login.html 即此类）。
 // server（网页升级）和 daemon（Windows 停服升级）共用。
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, accessSync, statSync, constants as fsConstants } from 'fs';
+import { userInfo } from 'os';
 import { join, dirname, basename, resolve } from 'path';
 
 export const REQUIRED_FILES = [
@@ -105,3 +106,70 @@ export async function upgradeCandidates(pkg, current, pref) {
   return { candidates, reachable, note };
 }
 
+
+// ── Linux：服务用户没有写全局目录的权限时，经 root 所有的升级助手升级 ──────────────
+// 典型：PVE 的 LXC / 云主机里以 root 跑安装器 → Node 和 myhi 装在 /usr（属于 root），服务却以普通用户 myhi 运行
+// （Claude Code 不许 root 无人值守）。网页升级以 myhi 身份 npm install -g，写不进 /usr，必然 EACCES。
+// 以前 sudoers 放行过 `npm install -g @wendongfly/myhi*`，但 * 能匹配空格、可追加任意包提权，已删。
+// 现在：`myhi service upgrade-helper`（root）生成 /usr/local/sbin/myhi-upgrade（root:root 0755，npm 路径和安装目录写死），
+// 只认 official / mirror 两个参数；sudoers 逐字放行这两条命令（不带通配符）。网页升级发现目录不可写就走 sudo -n 它。
+export const UPGRADE_HELPER = '/usr/local/sbin/myhi-upgrade';
+export const UPGRADE_SUDOERS = '/etc/sudoers.d/myhi-upgrade';
+
+/** 当前身份能不能原地升级：@wendongfly 目录和 <prefix>/bin 都可写。认不出全局布局时返回 null（不判断） */
+export function prefixWritable(pkgRoot) {
+  const prefix = globalPrefixOf(pkgRoot);
+  if (!prefix) return null;
+  const dirs = [dirname(resolve(pkgRoot)), process.platform === 'win32' ? prefix : join(prefix, 'bin')];
+  try { for (const d of dirs) accessSync(d, fsConstants.W_OK); return true; } catch { return false; }
+}
+
+/** 升级助手脚本内容。npm：和 myhi 同一套 Node 的 npm 绝对路径；prefix：myhi 所在全局目录 */
+export function upgradeHelperScript({ npm, prefix }) {
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return `#!/bin/sh
+# myhi 网页升级助手（由 myhi service upgrade-helper 生成，root 所有，勿改权限）。
+# 只能把 @wendongfly/myhi 升到官方源 / 国内镜像上的最新版，装回 ${prefix}。
+set -e
+case "$1" in
+  official) REG=${REGISTRIES.official} ;;
+  mirror) REG=${REGISTRIES.mirror} ;;
+  *) echo "用法: myhi-upgrade official|mirror" >&2; exit 2 ;;
+esac
+NPM=${q(npm)}
+PREFIX=${q(prefix)}
+export PATH="$(dirname "$NPM"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export HOME=/root
+# sudo 会清掉环境变量：代理只从安装时 root 写下的 /etc/myhi/myhi.env 里取（按行读，不执行）
+if [ -r /etc/myhi/myhi.env ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in HTTP_PROXY|HTTPS_PROXY|http_proxy|https_proxy|NO_PROXY|no_proxy) export "$k=$v" ;; esac
+  done < /etc/myhi/myhi.env
+fi
+"$NPM" install -g @wendongfly/myhi@latest --registry "$REG" --prefix "$PREFIX" --allow-scripts=@wendongfly/myhi,node-pty \\
+  || "$NPM" install -g @wendongfly/myhi@latest --registry "$REG" --prefix "$PREFIX"
+`;
+}
+
+/** 网页升级要执行的命令：能直接写就 npm；写不了但装了助手就 sudo -n 助手；都不行返回 null */
+export function upgradeCommandFor(pkgRoot, registry) {
+  const w = prefixWritable(pkgRoot);
+  if (w !== false || process.platform === 'win32') return npmUpgradeCmd(pkgRoot, registry);
+  const arg = registry === REGISTRIES.official ? 'official' : registry === REGISTRIES.mirror ? 'mirror' : null;
+  if (arg && existsSync(UPGRADE_HELPER)) return `sudo -n ${UPGRADE_HELPER} ${arg}`;
+  return null;
+}
+
+/** 写不了又没助手时给用户的一次性修复说明 */
+export function noPermissionHint(pkgRoot) {
+  const prefix = globalPrefixOf(pkgRoot) || '';
+  let user = '', owner = '';
+  try { user = userInfo().username; } catch {}
+  try { const uid = statSync(dirname(resolve(pkgRoot))).uid; owner = uid === 0 ? 'root' : `uid ${uid}`; } catch {}
+  const root = 'sudo ';
+  return `myhi 以用户「${user || '当前用户'}」运行，但装在 ${prefix}${owner ? `（属于 ${owner}）` : ''}，网页没有权限升级（npm 报 EACCES）。\n` +
+    `一次性修复：登录这台机器，用 root 执行下面三行（root 登录的话去掉 sudo）——既升到最新版，也装好升级助手，以后网页一键升级就能用：\n` +
+    `  ${root}npm i -g @wendongfly/myhi@latest --registry ${REGISTRIES.mirror}\n` +
+    `  ${root}myhi service upgrade-helper\n` +
+    `  ${root}systemctl restart myhi`;
+}

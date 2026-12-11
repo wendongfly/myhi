@@ -7,7 +7,7 @@
 import { fork, execSync, exec } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { writeFileSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
+import { writeFileSync, readFileSync, mkdirSync, unlinkSync, cpSync, rmSync, readdirSync, existsSync } from 'fs';
 import { homedir } from 'os';
 import { checkInstall, upgradeStatusFile, npmUpgradeCmd, REGISTRIES, registryName } from './install-check.js';
 
@@ -133,9 +133,48 @@ function doUpgrade(target, candidates) {
   log(`收到升级请求（${from} → ${target || 'latest'}），先停 server 释放文件占用...`);
   const list = Array.isArray(candidates) && candidates.length ? candidates : [{ registry: REGISTRIES.official, version: target }];
   const fails = [];
-  stopChild(() => tryNext(0));
+  stopChild(() => { prepare(); tryNext(0); });
+  // 装之前：① 把当前版本整个备份——Windows 上 npm 换包是「先把旧目录挪走、再放新的」，中途 EBUSY / 被杀毒拦住
+  // 会两头落空，myhi 目录整个没了（实际遇到：Win11 点升级后「找不到 myhi」，开机启动项也起不来）；
+  // ② 清掉上次失败留下的 .myhi-xxxx 临时目录（不清下次 npm 会 ENOTEMPTY）；
+  // ③ Windows：结束还在用 myhi 目录里程序的进程（终端留下的 conpty / winpty 代理会锁住 node-pty）
+  const backupDir = join(configDir, 'upgrade-backup');
+  let backedUp = false;
+  function prepare() {
+    try {
+      rmSync(backupDir, { recursive: true, force: true });
+      cpSync(pkgRoot, backupDir, { recursive: true });
+      backedUp = existsSync(join(backupDir, 'bin', 'daemon.js'));
+      if (backedUp) log(`已备份当前版本到 ${backupDir}`);
+    } catch (e) { log('备份当前版本失败（继续升级）：' + e.message); }
+    try {
+      const scope = dirname(pkgRoot);
+      for (const n of readdirSync(scope)) if (/^\.myhi-/.test(n)) { rmSync(join(scope, n), { recursive: true, force: true }); log('清掉上次残留的 ' + n); }
+    } catch {}
+    if (process.platform === 'win32') {
+      try {
+        const ps = `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${pkgRoot.replace(/'/g, "''")}', 'OrdinalIgnoreCase') -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.Name }`;
+        const out = execSync(`powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`, { encoding: 'utf8', timeout: 20000, windowsHide: true }).trim();
+        if (out) log('结束了占用 myhi 目录的进程：' + out.split(/\r?\n/).join('、'));
+      } catch {}
+    }
+  }
+  // 全都失败且装出了半成品（缺文件 / 目录没了）：从备份放回旧版，保证 server 还能起来
+  function restoreIfBroken() {
+    if (!backedUp || checkInstall(pkgRoot, null).ok) return '';
+    try {
+      rmSync(pkgRoot, { recursive: true, force: true });
+      cpSync(backupDir, pkgRoot, { recursive: true });
+      const ok = checkInstall(pkgRoot, null).ok;
+      log(ok ? '新版没装好，已从备份恢复旧版本' : '从备份恢复后文件仍不完整');
+      return ok ? '\n\n新版没装好，已自动恢复成旧版本，服务照常运行。' : '\n\n新版没装好，从备份恢复也失败：请重新运行安装器（Install-myhi.bat）。';
+    } catch (e) {
+      log('从备份恢复失败：' + e.message);
+      return '\n\n新版没装好，从备份恢复也失败（' + e.message + '）：请重新运行安装器（Install-myhi.bat）。';
+    }
+  }
   function tryNext(i) {
-    if (i >= list.length) return finish({ ok: false, from, to: target || null, error: fails.join('\n\n') });
+    if (i >= list.length) return finish({ ok: false, from, to: target || null, error: fails.join('\n\n') + restoreIfBroken() });
     const c = list[i];
     const cmd = npmUpgradeCmd(pkgRoot, c.registry);   // 同一套 Node 的 npm + 装回 myhi 当前目录（见 install-check.js）
     log(`从${registryName(c.registry)}安装，执行: ` + cmd);

@@ -32,6 +32,8 @@ import {
 import { listLocalClaudeSessions, getSessionHealth, getClaudeVersion, resetClaudeLauncher, probeInteractive, findClaude, buildBaseClaudeEnv, gatewaySettingsArgs, claudeRetentionDays, resetRetentionCache } from './agent.js';
 import { SCENES, SCENE_HINTS, readSceneModels, sceneModel, listGatewayModels, resolveGateway } from './models.js';
 import { askAside } from './aside.js';
+import { listBackups, backupFile, restoreBackup } from './file-bak.js';
+import { asideUser, recordTurn as recordAsideTurn, listThreads as listAsides, getThread as getAside, setFav as setAsideFav, deleteThread as deleteAside, validId as validAsideId, favsOfSession, importFavs, KEEP_DAYS as ASIDE_KEEP_DAYS, KEEP_MAX as ASIDE_KEEP_MAX } from './asides.js';
 import { listSkills, packSkill, normalizePack, installPack, skillExists, deleteSkill, saveSkill, encodeShareCode, decodeShareCode, scanPack, scanSecrets, packHash, createShareStore, createSubStore, withRepo, scanRepoDir, publishToRepo } from './skills.js';
 import { readTranscript } from './transcript.js';
 import { exportPreview, exportTask, readManifest, importPack, PACK_EXT, EXCLUDE_DIRS, bundlePreview, exportBundle, importBundle } from './migrate.js';
@@ -56,7 +58,7 @@ import * as twinAdmin from './twin-admin.js';
 import { listTemplates as twinTemplates } from './twin-templates.js';
 import { isTwinOwner, twinOwnerName, twinDir, initTwin, loadTwinConfig, updateTwinConfig, requestRun as twinRequestRun, loadTasks as twinLoadTasks } from './twin.js';
 import { listDrafts, loadDrafts, addDraft, updateDraft, removeDraft, syncSessionTitle, rebindDrafts, reorderDrafts, mergeDrafts, unmergeDraft, buildDraftPrompt, draftDisplayText } from './inbox.js';
-import { checkInstall, upgradeStatusFile, npmUpgradeCmd, REGISTRIES, registryName, latestVersion, upgradeCandidates } from '../bin/install-check.js';
+import { checkInstall, upgradeStatusFile, npmUpgradeCmd, REGISTRIES, registryName, latestVersion, upgradeCandidates, upgradeCommandFor, noPermissionHint } from '../bin/install-check.js';
 
 // ---------------------------------------------------------------------------
 // Constants & Config
@@ -475,11 +477,11 @@ function _hasAdminBearer(req) {
   const h = req.headers.authorization || '';
   return h.startsWith('Bearer ') && _adminTokens.has(h.slice(7));
 }
-// 只读账号（viewer）允许的非 GET 请求：登录 / 登出 / 改自己密码 / 个人偏好 / 生成预览和下载票据 / 语音转文字（问一问）
+// 只读账号（viewer）允许的非 GET 请求：登录 / 登出 / 改自己密码 / 个人偏好 / 生成预览和下载票据 / 语音转文字 / 问一问的收藏
 const VIEWER_WRITE_OK = [
   /^\/login$/, /^\/logout$/, /^\/api\/user\/password$/, /^\/api\/prefs$/,
   /^\/api\/files\/[^/]+\/(view-token|zip-ticket)$/, /^\/api\/skills\/(export|preview)$/,
-  /^\/api\/migrate-link(\/[^/]+)?$/, /^\/api\/voice-transcribe$/, /^\/api\/voice-assist\/organize$/, /^\/api\/admin\//,
+  /^\/api\/migrate-link(\/[^/]+)?$/, /^\/api\/voice-transcribe$/, /^\/api\/voice-assist\/organize$/, /^\/api\/admin\//, /^\/api\/asides\/[^/]+(\/fav)?$/,
 ];
 // 路径里带会话 id 的路由
 const SESSION_PATH_RE = /^\/(?:terminal|terminal-raw|qr)\/([^/]+)|^\/api\/(?:migrate|sessions|agent\/history|files|session)\/([^/]+)/;
@@ -724,6 +726,11 @@ app.use('/lib/xterm-fit',
   express.static(pkgDirSafe('xterm-addon-fit') || join(libDir, 'xterm-fit'), staticOpts));
 app.use('/lib/xterm-links',
   express.static(pkgDirSafe('xterm-addon-web-links') || join(libDir, 'xterm-links'), staticOpts));
+// Word 预览（文件面板）：docx-preview + 它依赖的 jszip，页面按需加载。开发时直接用 node_modules，打包后在 dist/lib
+app.use('/lib/docx-preview',
+  express.static(pkgDirSafe('docx-preview') || join(libDir, 'docx-preview'), staticOpts));
+app.use('/lib/jszip',
+  express.static(pkgDirSafe('jszip') || join(libDir, 'jszip'), staticOpts));
 
 // socket.io client JS：必须用非 /socket.io/ 路径！engine.io 6 把 /socket.io/ 整段
 // 路径前缀都接管去做 transport 校验，缺 ?EIO=&transport= 直接 400 Bad Request，
@@ -1141,6 +1148,26 @@ try { rmSync(migrateTmp, { recursive: true, force: true }); } catch {}
 setInterval(() => {
   for (const [k, v] of _migrateUploads) if (Date.now() - v.at > 3600_000) { try { rmSync(v.file, { force: true }); } catch {} _migrateUploads.delete(k); }
 }, 600_000).unref();
+// ── 💡 问一问的历史 / 收藏（src/asides.js）：每人只看得到自己的 ──
+const asideUserOf = (req) => asideUser(getUserInfo(req.headers.cookie)?.name);
+app.get('/api/asides', checkAuth, (req, res) => {
+  res.json({ ok: true, keepDays: ASIDE_KEEP_DAYS, keepMax: ASIDE_KEEP_MAX,
+    threads: listAsides(asideUserOf(req), { fav: req.query.fav === '1', sessionId: String(req.query.session || ''), q: String(req.query.q || '') }) });
+});
+app.get('/api/asides/:id', checkAuth, (req, res) => {
+  const t = getAside(asideUserOf(req), req.params.id);
+  if (!t) return res.status(404).json({ ok: false, error: '找不到这段问答（可能已过期被清理）' });
+  const s = t.sessionId && manager.get(t.sessionId);
+  res.json({ ok: true, thread: t, sessionAlive: !!(s && canAccessSession(getUserInfo(req.headers.cookie), s)) });
+});
+app.post('/api/asides/:id/fav', checkAuth, express.json(), (req, res) => {
+  const r = setAsideFav(asideUserOf(req), req.params.id, !!req.body?.fav);
+  res.status(r.ok ? 200 : 400).json(r);
+});
+app.delete('/api/asides/:id', checkAuth, (req, res) => {
+  res.json({ ok: deleteAside(asideUserOf(req), req.params.id) });
+});
+
 // 能不能动这个任务：管理员都行；多用户模式下只能动自己的
 function migrateSess(req, res) {
   const user = getUserInfo(req.headers.cookie);
@@ -1159,7 +1186,7 @@ app.get('/api/migrate/:id/export', checkAuth, async (req, res) => {
   const fname = `${String(sess.title || 'task').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)}-${ymd}${PACK_EXT}`;
   res.setHeader('Content-Type', 'application/gzip');
   res.setHeader('Content-Disposition', `attachment; filename="myhi-task${PACK_EXT}"; filename*=UTF-8''${encodeURIComponent(fname)}`);
-  try { await exportTask(sess, { conv: req.query.conv !== '0', mem: req.query.mem !== '0', from: machineName() }, res); }
+  try { await exportTask(sess, { conv: req.query.conv !== '0', mem: req.query.mem !== '0', from: machineName(), asides: favsOfSession(asideUserOf(req), sess.id) }, res); }
   catch (e) { console.error('[迁移] 导出失败:', e.message); res.destroy(e); }
   console.log(`[迁移] 导出任务「${sess.title}」(${sess.id}) conv=${req.query.conv !== '0'} mem=${req.query.mem !== '0'}`);
 });
@@ -1179,7 +1206,7 @@ app.get('/api/migrate-all/export', checkAuth, async (req, res) => {
   const fname = `myhi-全部任务-${String(machineName() || 'myhi').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 40)}-${ymd}${PACK_EXT}`;
   res.setHeader('Content-Type', 'application/gzip');
   res.setHeader('Content-Disposition', `attachment; filename="myhi-all${PACK_EXT}"; filename*=UTF-8''${encodeURIComponent(fname)}`);
-  try { await exportBundle(list, { conv: req.query.conv !== '0', mem: req.query.mem !== '0', from: machineName() }, res); }
+  try { await exportBundle(list, { conv: req.query.conv !== '0', mem: req.query.mem !== '0', from: machineName(), asidesOf: (x) => favsOfSession(asideUserOf(req), x.id) }, res); }
   catch (e) { console.error('[迁移] 打包全部失败:', e.message); res.destroy(e); }
   console.log(`[迁移] 打包全部任务 ${list.length} 个 conv=${req.query.conv !== '0'} mem=${req.query.mem !== '0'}`);
 });
@@ -1215,11 +1242,12 @@ app.post('/api/migrate/import', checkAuth, express.json(), sessBodyGuard, async 
   }
   try { if (existsSync(cwd) && readdirSync(cwd).length) return res.status(409).json({ ok: false, error: '目标目录已存在且不是空的。换一个目录名，避免覆盖已有文件' }); } catch {}
   try {
-    const { manifest, sid, memory } = await importPack(up.file, cwd);
+    const { manifest, sid, memory, asides } = await importPack(up.file, cwd);
     const sess = manager.createAgent({
       title: manifest.title || '迁移的任务', cwd, tags: manifest.tags || [], firstUserText: manifest.firstUserText || '',
       resumeSessionId: sid || undefined, owner: user?.name, userDir: user?.dir,
     });
+    try { importFavs(asideUser(user?.name), sess.id, sess.title, asides); } catch (e) { console.error('[迁移] 问一问收藏导入失败:', e.message); }
     broadcastSessions();
     try { rmSync(up.file, { force: true }); } catch {}
     _migrateUploads.delete(String(req.body.token));
@@ -1269,6 +1297,7 @@ app.post('/api/migrate/import-all', checkAuth, express.json(), sessBodyGuard, as
           title: t.title || '迁移的任务', cwd: r.cwd, tags: t.tags, firstUserText: t.firstUserText,
           resumeSessionId: t.sid || undefined, owner: user?.name, userDir: user?.dir,
         });
+        try { importFavs(asideUser(user?.name), sess.id, sess.title, t.asides); } catch (e) { console.error('[迁移] 问一问收藏导入失败:', e.message); }
         created.push({ id: sess.id, title: t.title, cwd: r.cwd, conv: !!t.sid });
       }
     }
@@ -1315,12 +1344,12 @@ app.post('/api/migrate-link', checkAuth, express.json(), (req, res) => {
     const list = migrateAllSessions(req);
     if (!list.length) return res.status(404).json({ ok: false, error: '没有可以打包的任务' });
     label = `全部任务（${list.length} 个）`;
-    pack = (out) => exportBundle(list, { conv, mem, from: machineName() }, out);
+    pack = (out) => exportBundle(list, { conv, mem, from: machineName(), asidesOf: (x) => favsOfSession(asideUserOf(req), x.id) }, out);
   } else {
     req.params.id = String(req.body?.id || '');
     const sess = migrateSess(req, res); if (!sess) return;
     label = sess.title || '任务';
-    pack = (out) => exportTask(sess, { conv, mem, from: machineName() }, out);
+    pack = (out) => exportTask(sess, { conv, mem, from: machineName(), asides: favsOfSession(asideUserOf(req), sess.id) }, out);
   }
   try {
     const ticket = migrateOutbox.create({ user: user?.name || null, label, pack });
@@ -1973,6 +2002,34 @@ app.get('/api/files/:sessionId/download', checkAuth, (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: '读取文件失败: ' + (code || err.message) });
     else res.destroy();
   });
+});
+
+// ── Word「✏️ 让 AI 改」的改前备份 / 撤销（src/file-bak.js）：只管 .docx ──
+function docxTarget(req, res, relPath) {
+  const session = manager.get(req.params.sessionId);
+  if (!session) { res.status(404).json({ ok: false, error: '会话不存在' }); return null; }
+  const rel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!/\.docx$/i.test(rel)) { res.status(415).json({ ok: false, error: '只支持 .docx' }); return null; }
+  const target = safePath(session.cwd, rel);
+  if (!target) { res.status(403).json({ ok: false, error: '路径越界' }); return null; }
+  return { session, rel, target };
+}
+app.get('/api/files/:sessionId/docx-backups', checkAuth, (req, res) => {
+  const t = docxTarget(req, res, req.query.path); if (!t) return;
+  res.json({ ok: true, backups: listBackups(t.session.id, t.rel) });
+});
+app.post('/api/files/:sessionId/docx-backup', checkAuth, express.json(), (req, res) => {
+  const t = docxTarget(req, res, req.body?.path); if (!t) return;
+  try { res.json({ ok: true, ...backupFile(t.session.id, t.rel, t.target) }); }
+  catch (e) { res.status(e.code === 'ENOENT' ? 404 : 500).json({ ok: false, error: e.code === 'ENOENT' ? '文件不存在' : '备份失败：' + e.message }); }
+});
+app.post('/api/files/:sessionId/docx-restore', checkAuth, express.json(), (req, res) => {
+  const t = docxTarget(req, res, req.body?.path); if (!t) return;
+  try {
+    const r = restoreBackup(t.session.id, t.rel, t.target, req.body?.at);
+    if (r.ok) console.log(`[Word] ${getUserInfo(req.headers.cookie)?.name || '用户'} 撤销 ${t.rel} 到 ${new Date(Number(req.body.at)).toLocaleString()} 的版本`);
+    res.status(r.ok ? 200 : 404).json(r);
+  } catch (e) { res.status(500).json({ ok: false, error: '恢复失败：' + e.message }); }
 });
 
 app.post('/api/files/:sessionId/upload', checkAuth, (req, res) => {
@@ -2913,6 +2970,19 @@ function recordUpgrade(result) {
   console.log(result.ok ? `[myhi] 升级成功：${result.from} → ${result.to}` : `[myhi] 升级失败：${result.error}`);
 }
 
+// npm / sudo 失败时挑真正有用的行：以前只取最后 4 行，恰好是「If you believe this might be a permissions issue…」的套话，
+// 真正的原因（EACCES: permission denied, mkdir '/usr/lib/node_modules/…'）在前面被截掉了
+function npmFailText(err, cmd) {
+  const lines = String(err.stderr || err.stdout || err.message || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (cmd.startsWith('sudo') && lines.some((l) => /a password is required|not allowed to execute|may not run sudo|sudo: .*not found/i.test(l))) {
+    return `升级助手没被 sudo 放行（${lines.find((l) => /sudo/i.test(l)) || ''}）。用 root 重新执行一次：myhi service upgrade-helper`;
+  }
+  const key = lines.filter((l) => /\b(code|errno|syscall|path|dest)\b|EACCES|EPERM|ENOTEMPTY|ETIMEDOUT|ECONNRESET|ENOTFOUND|E404|permission denied|network/i.test(l)
+    && !/If you believe|complete log|double-check|try running/i.test(l));
+  const pick = (key.length ? key : lines.filter((l) => !/If you believe|double-check|try running/i.test(l))).slice(0, 5);
+  return 'npm install 失败\n' + pick.join('\n');
+}
+
 async function handleUpgrade(req, res) {
   if (_upgrade.running) return res.status(409).json({ ok: false, error: '升级已在进行中，请稍候' });
   const busy = busyAgentTitles();
@@ -2933,25 +3003,32 @@ async function handleUpgrade(req, res) {
     return;
   }
 
+  // 服务用户写不了安装目录（root 装的、服务以普通用户跑）又没装升级助手：npm 必然 EACCES，别去试，直接给一次性修复办法
+  const cmds = candidates.map((c) => ({ ...c, cmd: upgradeCommandFor(PKG_ROOT, c.registry) })).filter((c) => c.cmd);
+  if (!cmds.length) {
+    recordUpgrade({ ok: false, from, to: target, error: noPermissionHint(PKG_ROOT) + '\n\n服务未重启，仍在运行旧版本。' });
+    return res.json({ ok: false, error: noPermissionHint(PKG_ROOT) });
+  }
   _upgrade = { running: true, startedAt: Date.now(), target };
   res.json({ ok: true, mode: 'server', from, target, message: '正在下载安装新版本…' });
   const fails = [];
   let chk = null;
-  for (const c of candidates) {
+  for (const c of cmds) {
     try {
-      console.log(`[myhi] 升级：从${registryName(c.registry)}安装 ${c.version}`);
-      await execAsync(npmUpgradeCmd(PKG_ROOT, c.registry), { encoding: 'utf8', timeout: 600000, windowsHide: true });
+      console.log(`[myhi] 升级：从${registryName(c.registry)}安装 ${c.version}${c.cmd.startsWith('sudo') ? '（经升级助手）' : ''}`);
+      await execAsync(c.cmd, { encoding: 'utf8', timeout: 600000, windowsHide: true });
       chk = checkInstall(PKG_ROOT, c.version);
       if (chk.ok) break;
       fails.push(`${registryName(c.registry)}：${chk.error}`);
     } catch (err) {
-      const tail = (err.stderr || err.stdout || err.message || '').split('\n').filter(l => l.trim()).slice(-4).join('\n');
-      fails.push(`${registryName(c.registry)}：npm install 失败\n${tail}`);
+      fails.push(`${registryName(c.registry)}：${npmFailText(err, c.cmd)}`);
     }
     chk = null;
   }
   if (!chk?.ok) {
-    return recordUpgrade({ ok: false, from, to: target, error: fails.join('\n\n') + '\n\n服务未重启，仍在运行旧版本。可登录服务器手动执行 npm i -g @wendongfly/myhi@latest --registry https://registry.npmmirror.com 后重启' });
+    const perm = fails.some((f) => /EACCES|EPERM|permission denied/i.test(f));
+    return recordUpgrade({ ok: false, from, to: target, error: fails.join('\n\n') + '\n\n服务未重启，仍在运行旧版本。'
+      + (perm ? '\n' + noPermissionHint(PKG_ROOT) : '可登录服务器手动执行 npm i -g @wendongfly/myhi@latest --registry https://registry.npmmirror.com 后重启') });
   }
   recordUpgrade({ ok: true, from, to: chk.version });
   _upgrade = { running: true, startedAt: Date.now(), target };   // 重启前保持「进行中」，网页继续等新版上线
@@ -4466,7 +4543,11 @@ io.on('connection', (socket) => {
     const done = (r) => socket.emit('aside:done', { reqId, ...r });
     if (!currentSession || currentSession.mode !== 'agent') return done({ error: '只有 AI 任务里可以用「问一问」' });
     if (!String(req.selection || '').trim() && !String(req.question || '').trim()) return done({ error: '先选中想弄懂的内容，或输入问题' });
-    if (socket.data.aside) socket.data.aside.cancel();
+    if (socket.data.aside) {
+      // 同一页面同时只跑一个：旧的被顶掉，告诉页面一声（不然旧的那个小窗 / 要点框一直转圈）
+      const old = socket.data.aside; old.cancel(); socket.data.aside = null;
+      if (old.reqId && old.reqId !== reqId) socket.emit('aside:done', { reqId: old.reqId, error: '被新的提问顶掉了，可以重新问', partial: old.lastText || '' });
+    }
     if (_asideRunning >= ASIDE_MAX_CONCURRENT) return done({ error: '同时提问的人太多了，稍等几秒再试' });
     _asideRunning++;
     const model = sceneModel('ask') || 'sonnet';   // 场景模型「问一问 / 解释」（兼容老配置 askModel）
@@ -4474,16 +4555,31 @@ io.on('connection', (socket) => {
     const job = askAside(currentSession, {
       title: currentSession.title, userAsk: req.userAsk,
       // kind=plan：方案审批的「AI 帮我看重点」，整份方案作为 plan 传（上限比普通上下文大得多）
-      context: req.kind === 'plan' ? '' : req.context, plan: req.kind === 'plan' ? String(req.context || '') : '',
+      // kind=digest：长回复的「✨ 要点」，整段回复作为 reply 传
+      context: req.kind === 'plan' || req.kind === 'digest' ? '' : req.context,
+      plan: req.kind === 'plan' ? String(req.context || '') : '',
+      reply: req.kind === 'digest' ? String(req.context || '') : '',
       selection: req.selection, question: req.question, history: req.history,
     }, {
       model,
-      onText: (text) => { const now = Date.now(); if (now - last > 120) { last = now; socket.emit('aside:delta', { reqId, text }); } },
+      onText: (text) => { job.lastText = text; const now = Date.now(); if (now - last > 120) { last = now; socket.emit('aside:delta', { reqId, text }); } },
     });
+    job.reqId = reqId;
     socket.data.aside = job;
+    // 历史：回答成功就记一轮（kind=plan「AI 帮我看重点」/ kind=digest「要点」不是问答，不记）
+    const sessAtAsk = currentSession;
     job.promise.then((r) => {
       _asideRunning--;
       if (socket.data.aside === job) socket.data.aside = null;
+      if (!r.cancelled && r.text && req.kind !== 'plan' && req.kind !== 'digest' && validAsideId(req.threadId)) {
+        try {
+          recordAsideTurn(socket.data.userName, {
+            threadId: req.threadId, sessionId: sessAtAsk.id, title: sessAtAsk.title,
+            selection: req.selection, context: req.context, userAsk: req.userAsk, q: req.question, a: r.text,
+          });
+          r = { ...r, saved: true };
+        } catch (e) { console.error('[问一问] 历史保存失败:', e.message); }
+      }
       if (!r.cancelled) done(r);
     });
   });

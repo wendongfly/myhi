@@ -6,7 +6,7 @@
 #   3) npm 装/更新 myhi（--allow-scripts 放行 node-pty 原生模块）；
 #   4) 装 Claude CLI（myhi 的 AI 引擎）并校验，坏了自动补装平台原生二进制包；
 #   5) 若本目录随附 gateway.json（管理员预置），部署到 ~/.myhi/，AI 开箱即用；
-#   6) sudo myhi service install 注册 systemd 服务（sudoers 自动配好网页端自升级）；
+#   6) sudo myhi service install 注册 systemd 服务（sudoers 放行重启；服务用户写不了安装目录时装网页升级助手）；
 #   7) 防火墙放行端口（ufw/firewalld，仅在活跃时动）；
 #   8) 打印访问地址与首次密码位置。
 # 用法：普通用户运行（需要 sudo 权限）：bash install-myhi.sh

@@ -1075,6 +1075,53 @@ EnvironmentFile=-${envFile}
 WantedBy=multi-user.target
 `;
 
+  // 网页升级助手（见 bin/install-check.js UPGRADE_HELPER）：服务用户写不了 myhi 的安装目录时（root 装的），
+  // 网页升级经 sudo -n 跑这个 root 所有、参数只认 official / mirror 的脚本。svcUser 为空时取服务文件里的 User=
+  async function installUpgradeHelper(svcUser) {
+    const ic = await import('./install-check.js');
+    if (process.getuid?.() !== 0) { console.log('[myhi] 需要 root 权限：sudo myhi service upgrade-helper'); return false; }
+    if (!svcUser) { try { svcUser = readFileSync(serviceFile, 'utf8').match(/^User=(\S+)$/m)?.[1]; } catch {} }
+    if (!svcUser || !/^[a-z_][a-z0-9_-]*\$?$/i.test(svcUser)) { console.log('[myhi] 没找到 myhi 服务的运行用户（先 sudo myhi service install）'); return false; }
+    if (svcUser === 'root') { console.log('[myhi] 服务以 root 运行，网页升级不需要升级助手'); return true; }
+    const pkgRoot = join(__dirname, '..');
+    const prefix = ic.globalPrefixOf(pkgRoot);
+    if (!prefix) { console.log('[myhi] 认不出 myhi 的全局安装目录（' + pkgRoot + '），不装升级助手'); return false; }
+    const localNpm = join(dirname(process.execPath), 'npm');
+    let npm = existsSync(localNpm) ? localNpm : '';
+    if (!npm) { try { npm = ex('command -v npm', { encoding: 'utf8', shell: '/bin/sh' }).trim(); } catch {} }
+    if (!npm) { console.log('[myhi] 找不到 npm，不装升级助手'); return false; }
+    mkdirSync(dirname(ic.UPGRADE_HELPER), { recursive: true });
+    writeFileSync(ic.UPGRADE_HELPER, ic.upgradeHelperScript({ npm, prefix }), { mode: 0o755 });
+    chmodSync(ic.UPGRADE_HELPER, 0o755);
+    try { ex(`chown root:root ${ic.UPGRADE_HELPER}`); } catch {}
+    // sudoers：逐字放行两条命令，不带通配符；先写临时文件用 visudo 校验——坏的 sudoers 会让整台机器的 sudo 失灵
+    const rules = `# myhi: allow ${svcUser} to upgrade myhi from the web page (fixed args only)
+` +
+      `${svcUser} ALL=(root) NOPASSWD: ${ic.UPGRADE_HELPER} official
+${svcUser} ALL=(root) NOPASSWD: ${ic.UPGRADE_HELPER} mirror
+`;
+    const tmp = ic.UPGRADE_SUDOERS + '.tmp';
+    try {
+      mkdirSync(dirname(ic.UPGRADE_SUDOERS), { recursive: true });
+      writeFileSync(tmp, rules, { mode: 0o440 });
+      let checked = false;
+      try { ex(`visudo -cf ${tmp}`, { stdio: 'pipe' }); checked = true; } catch (e) { if (e.status !== 127 && !/not found/.test(String(e.stderr || ''))) throw new Error('visudo 校验没通过'); }
+      ex(`mv -f ${tmp} ${ic.UPGRADE_SUDOERS}`);
+      console.log(`[myhi] 已装好网页升级助手：${ic.UPGRADE_HELPER}（装回 ${prefix}），sudoers：${ic.UPGRADE_SUDOERS}${checked ? '' : '（没有 visudo，未校验）'}`);
+    } catch (e) {
+      try { unlinkSync(tmp); } catch {}
+      console.log('[myhi] 写 sudoers 失败：' + e.message);
+      return false;
+    }
+    let hasSudo = false; try { ex('command -v sudo', { stdio: 'pipe', shell: '/bin/sh' }); hasSudo = true; } catch {}
+    if (!hasSudo) console.log('[myhi] ⚠ 这台机器没装 sudo，网页升级用不了助手：apt install sudo（或 dnf / apk 对应命令）');
+    return true;
+  }
+
+  if (subCmd === 'upgrade-helper') {
+    process.exit((await installUpgradeHelper(args[2] || '')) ? 0 : 1);
+  }
+
   if (subCmd === 'install') {
     try {
       writeFileSync(serviceFile, unitContent);
@@ -1108,6 +1155,14 @@ WantedBy=multi-user.target
         console.log(`[myhi] 提示: 如需网页上重启服务，请手动配置 sudoers:`);
         console.log(`  echo '${user} ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart myhi.service' | sudo tee ${sudoersFile}`);
       }
+      // 服务用户写不了 myhi 安装目录（root 装在 /usr 下）：装升级助手，网页一键升级才能用
+      try {
+        const ic = await import('./install-check.js');
+        const prefix = ic.globalPrefixOf(join(__dirname, '..'));
+        let writable = true;
+        if (prefix) { try { ex(`runuser -u ${user} -- test -w ${JSON.stringify(join(prefix, 'bin'))} -a -w ${JSON.stringify(join(prefix, 'lib', 'node_modules', '@wendongfly'))}`, { stdio: 'pipe' }); } catch { writable = false; } }
+        if (!writable) await installUpgradeHelper(user);
+      } catch (e) { console.log('[myhi] 升级助手没装上：' + e.message + '（之后可 sudo myhi service upgrade-helper）'); }
     }
 
     console.log('');
@@ -1143,6 +1198,8 @@ WantedBy=multi-user.target
       try { unlinkSync(`/etc/sudoers.d/myhi-${svcUser}`); } catch {}
       if (svcUser !== user) { try { unlinkSync(`/etc/sudoers.d/myhi-${user}`); } catch {} }
       try { unlinkSync(envFile); } catch {}
+      try { unlinkSync('/etc/sudoers.d/myhi-upgrade'); } catch {}
+      try { unlinkSync('/usr/local/sbin/myhi-upgrade'); } catch {}
       ex('systemctl daemon-reload', { stdio: 'pipe' });
       console.log('[myhi] 已卸载 systemd 服务');
     } catch (e) {
@@ -1161,7 +1218,7 @@ WantedBy=multi-user.target
     } catch {}
 
   } else {
-    console.log('用法: myhi service [install|uninstall|status]');
+    console.log('用法: myhi service [install|uninstall|status|upgrade-helper]');
   }
   process.exit(0);
 

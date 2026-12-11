@@ -145,7 +145,8 @@ async function putEntry(out, name, { size, mtime = Date.now(), mode = 0o644, dat
 }
 
 /** 导出：把任务打包写进 out（HTTP 响应） */
-export async function exportTask(sess, { conv = true, mem = true, from = '' } = {}, out) {
+// asides：这个任务下导出人的 ⭐ 问一问收藏（见 asides.js），放 myhi/asides.json
+export async function exportTask(sess, { conv = true, mem = true, from = '', asides = [] } = {}, out) {
   const proj = scanProject(sess.cwd);
   const tp = conv && sess.claudeSessionId ? findTranscriptPath(sess.claudeSessionId) : null;
   const projDir = tp ? dirname(tp) : null;
@@ -164,11 +165,13 @@ export async function exportTask(sess, { conv = true, mem = true, from = '' } = 
     memory: memFiles.length ? { count: memFiles.length, claudeDir: dirname(memDir) } : null,
     secrets: listSecrets('project', sess.cwd).map((s) => s.name),
     guard: guard ? { enabled: !!guard.enabled, entities: (guard.entities || []).length } : null,
+    asides: asides.length || 0,
   };
   const gz = createGzip({ level: 6 });
   gz.pipe(out);
   const mj = Buffer.from(JSON.stringify(manifest, null, 2));
   await putEntry(gz, 'myhi-pack.json', { size: mj.length, data: mj });
+  if (asides.length) { const b = Buffer.from(JSON.stringify(asides)); await putEntry(gz, 'myhi/asides.json', { size: b.length, data: b }); }
   for (const f of proj.files) await putEntry(gz, 'files/' + f.rel, { size: f.size, mtime: f.mtime, mode: f.mode, file: f.abs });
   if (tp) {
     const tj = readFileSync(tp);
@@ -330,7 +333,7 @@ function writeMemories(memories, memDir, pairs) {
 // 以前 sid 填 ../../../.ssh 会让 join(projDir, sid) 穿出 claude 项目目录，配合 claude/<sid>/xxx 条目任意写文件
 const _validSid = (sid) => (typeof sid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(sid)) ? sid : null;
 
-/** 导入：解到 cwd，对话记录放进新路径对应的 claude 项目目录。返回 { manifest, sid, memory } */
+/** 导入：解到 cwd，对话记录放进新路径对应的 claude 项目目录。返回 { manifest, sid, memory, asides } */
 export async function importPack(file, cwd) {
   const manifest = await readManifest(file);
   if (manifest.myhiBundle) throw new Error('这是「全部任务」的总迁移包，请在导入面板里按批量导入操作');
@@ -340,13 +343,14 @@ export async function importPack(file, cwd) {
   const projDir = join(claudeProjectsDir(), encodeCwd(base));
   // 同一个包导第二次：对话 id 已存在就换个新 id，两份互不干扰
   const newSid = oldSid ? (findTranscriptPath(oldSid) ? randomUUID() : oldSid) : null;
-  let transcript = null, map = null, guard = null;
+  let transcript = null, map = null, guard = null, asides = [];
   const memories = [];   // { rel, buf }：先收着，改写路径后再落盘
   await readTar(file, async ({ name, mode }) => {
     if (name === 'myhi-pack.json') return null;
     // 保留可执行位（脚本到新机器还能直接跑）；属主始终可读写
     if (name.startsWith('files/')) { const p = safeJoin(base, name.slice(6)); return p ? fileSink(p, (mode & 0o755) | 0o600) : null; }
     if (name === 'myhi/guard.json') return memSink((b) => { try { guard = JSON.parse(b.toString('utf8')); } catch {} });
+    if (name === 'myhi/asides.json') return memSink((b) => { try { const a = JSON.parse(b.toString('utf8')); if (Array.isArray(a)) asides = a; } catch {} });
     // 项目记忆不依赖对话记录（导出时可以只带记忆）
     if (name.startsWith('claude/memory/')) { const rel = name.slice('claude/memory/'.length); return memSink((b) => memories.push({ rel, buf: b })); }
     if (!oldSid) return null;
@@ -369,7 +373,7 @@ export async function importPack(file, cwd) {
     if (map) saveMap(newSid, map);
     sid = newSid;
   }
-  return { manifest, sid, memory };
+  return { manifest, sid, memory, asides };
 }
 
 // ── 全部任务打成一个总迁移包 ────────────────────────────────────────────────
@@ -411,7 +415,8 @@ export function bundlePreview(sessions) {
 }
 
 /** 导出总包，写进 out（HTTP 响应） */
-export async function exportBundle(sessions, { conv = true, mem = true, from = '' } = {}, out) {
+// asidesOf(sess)：该任务下导出人的 ⭐ 问一问收藏，放 pN/myhi/asides/<任务序号>.json
+export async function exportBundle(sessions, { conv = true, mem = true, from = '', asidesOf = () => [] } = {}, out) {
   const groups = groupByProject(sessions).map((g, i) => {
     const proj = scanProject(g.cwd);
     const memDir = mem ? memoryDirOf(g.sessions[0]) : null;
@@ -419,7 +424,7 @@ export async function exportBundle(sessions, { conv = true, mem = true, from = '
     const guard = getGuardBag(g.cwd);
     const tasks = g.sessions.map((x) => {
       const tp = conv && x.claudeSessionId ? findTranscriptPath(x.claudeSessionId) : null;
-      return { sess: x, tp, sid: tp ? x.claudeSessionId : null };
+      return { sess: x, tp, sid: tp ? x.claudeSessionId : null, asides: asidesOf(x) || [] };
     });
     return { key: 'p' + i, cwd: g.cwd, proj, memDir, memFiles, guard, tasks };
   });
@@ -434,6 +439,7 @@ export async function exportBundle(sessions, { conv = true, mem = true, from = '
       tasks: g.tasks.map((t) => ({
         title: t.sess.title || '', tags: t.sess.tags || [], firstUserText: t.sess.firstUserText || '',
         conv: t.tp ? { sid: t.sid, claudeDir: dirname(t.tp) } : null,
+        asides: t.asides.length || 0,
       })),
     })),
   };
@@ -444,7 +450,8 @@ export async function exportBundle(sessions, { conv = true, mem = true, from = '
   for (const g of groups) {
     const P = g.key + '/';
     for (const f of g.proj.files) await putEntry(gz, P + 'files/' + f.rel, { size: f.size, mtime: f.mtime, mode: f.mode, file: f.abs });
-    for (const t of g.tasks) {
+    for (const [i, t] of g.tasks.entries()) {
+      if (t.asides.length) { const b = Buffer.from(JSON.stringify(t.asides)); await putEntry(gz, `${P}myhi/asides/${i}.json`, { size: b.length, data: b }); }
       if (!t.tp) continue;
       const tj = readFileSync(t.tp);
       await putEntry(gz, `${P}claude/${t.sid}.jsonl`, { size: tj.length, data: tj });
@@ -474,7 +481,7 @@ export async function importBundle(file, targets) {
     mkdirSync(base, { recursive: true });
     const sids = new Map();   // 原 sid → 新 sid（这台机器上已有同 id 的对话就换一个，互不干扰）
     for (const t of p.tasks || []) { const sid = _validSid(t.conv?.sid); if (sid) sids.set(sid, findTranscriptPath(sid) ? randomUUID() : sid); }
-    st[p.key] = { p, base, projDir: join(claudeProjectsDir(), encodeCwd(base)), sids, transcripts: new Map(), maps: new Map(), memories: [], guard: null };
+    st[p.key] = { p, base, projDir: join(claudeProjectsDir(), encodeCwd(base)), sids, transcripts: new Map(), maps: new Map(), memories: [], guard: null, asides: new Map() };
   }
   await readTar(file, async ({ name, mode }) => {
     const m = /^(p\d+)\/(.+)$/.exec(name);
@@ -488,6 +495,8 @@ export async function importBundle(file, targets) {
     if (mm && x.sids.has(mm[1])) { const sid = mm[1]; return memSink((b) => x.transcripts.set(sid, b.toString('utf8'))); }
     mm = /^claude\/([^/]+)\/(.+)$/.exec(rest);
     if (mm && x.sids.has(mm[1])) { const q = safeJoin(join(x.projDir, x.sids.get(mm[1])), mm[2]); return q ? fileSink(q) : null; }
+    mm = /^myhi\/asides\/(\d+)\.json$/.exec(rest);
+    if (mm) { const i = Number(mm[1]); return memSink((b) => { try { const a = JSON.parse(b.toString('utf8')); if (Array.isArray(a)) x.asides.set(i, a); } catch {} }); }
     mm = /^myhi\/pseudo-map\/([^/]+)\.json$/.exec(rest);
     if (mm && x.sids.has(mm[1])) { const sid = mm[1]; return memSink((b) => { try { x.maps.set(sid, JSON.parse(b.toString('utf8'))); } catch {} }); }
     return null;
@@ -499,7 +508,7 @@ export async function importBundle(file, targets) {
     const memory = writeMemories(x.memories, join(projDir, 'memory'),
       [[p.memory?.claudeDir, projDir], [p.cwd, base], [manifest.home, homedir()]]);
     const tasks = [];
-    for (const t of p.tasks || []) {
+    for (const [i, t] of (p.tasks || []).entries()) {
       const oldSid = t.conv?.sid, text = oldSid ? x.transcripts.get(oldSid) : null;
       let sid = null;
       if (text) {
@@ -511,7 +520,7 @@ export async function importBundle(file, targets) {
         if (x.maps.has(oldSid)) saveMap(newSid, x.maps.get(oldSid));
         sid = newSid;
       }
-      tasks.push({ title: t.title, tags: t.tags || [], firstUserText: t.firstUserText || '', sid });
+      tasks.push({ title: t.title, tags: t.tags || [], firstUserText: t.firstUserText || '', sid, asides: x.asides.get(i) || [] });
     }
     results.push({ key: p.key, cwd: base, memory, secrets: p.secrets || [], tasks });
   }

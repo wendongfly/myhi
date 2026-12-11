@@ -148,6 +148,17 @@
     .msg-assistant .content strong { color: var(--text); }
     .msg-assistant .content a { color: var(--blue); text-decoration: none; word-break: break-all; }
     .msg-assistant .content a:hover { text-decoration: underline; }
+    .read-bar { display: flex; gap: 0.4rem; margin-top: 0.35rem; }
+    .rb-btn { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 0.12rem 0.6rem; font-size: 0.74rem; cursor: pointer; }
+    .rb-btn:hover, .rb-btn.on { color: var(--purple); border-color: var(--purple); }
+    .digest-box { border: 1px solid var(--border); border-left: 3px solid var(--purple); background: var(--surface); border-radius: 8px; padding: 0.45rem 0.7rem; margin-bottom: 0.5rem; }
+    .digest-box .db-h { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; margin-bottom: 0.2rem; }
+    .digest-box .db-h b { color: var(--purple); }
+    .digest-box .db-tip { color: var(--muted); }
+    .digest-box .db-h a { color: var(--muted); cursor: pointer; white-space: nowrap; }
+    .digest-box .db-h a:hover { color: var(--purple); }
+    .digest-box .content ul { margin: 0.1rem 0; }
+    @media (max-width: 600px) { .digest-box .db-tip { display: none; } }
     .md-table { border-collapse: collapse; margin: 0.5rem 0; font-size: 0.82rem; width: 100%; display: block; overflow-x: auto; white-space: nowrap; }
     .md-table thead { background: var(--surface); }
     .md-table th, .md-table td { border: 1px solid var(--border); padding: 0.4rem 0.7rem; text-align: left; }
@@ -252,7 +263,7 @@
     /* 历史和状态 */
     .msg-history .code-block { background: var(--bg); border: 1px solid var(--surface2); border-radius: 8px; padding: 0.6rem 0.75rem; font-family: 'SF Mono', 'Consolas', monospace; font-size: 0.75rem; line-height: 1.3; white-space: pre-wrap; word-break: break-all; color: var(--muted); max-height: 300px; overflow-y: auto; }
     .msg-history .meta { font-size: 0.65rem; color: var(--dimmer); margin-bottom: 4px; }
-    .msg-status { text-align: center; font-size: 0.75rem; color: var(--muted); padding: 0.5rem 0; }
+    .msg-status { text-align: center; font-size: 0.75rem; color: var(--muted); padding: 0.5rem 0; white-space: pre-line; }
     /* claude CLI 注入的合成 user 消息（上下文压缩续接摘要）—— 系统面板，不长成用户发言 */
     .msg-synthetic { margin: 0.4rem 0; }
     .msg-synthetic .syn-head { text-align: center; font-size: 0.75rem; color: var(--muted); cursor: pointer; user-select: none; padding: 0.35rem 0; }
@@ -460,6 +471,20 @@
     #fp-viewer .fv-body video { max-width: 100%; max-height: 100%; }
     #fp-viewer .fv-body audio { width: min(90%, 32rem); }
     #fp-viewer .fv-body iframe { width: 100%; height: 100%; border: 0; background: #fff; border-radius: 6px; }
+    /* Word 预览：页面按屏幕宽度缩放；选中文字后「✏️ 让 AI 改」 */
+    #fp-viewer .fv-body.docx { display: block; padding: 0; background: #e8e8e8; border-radius: 6px 6px 0 0; margin: 0 0.5rem; }
+    #fp-viewer .fv-body.docx .docx-wrapper { background: #e8e8e8; padding: 16px 8px; }
+    #fp-viewer .fv-body.docx .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0,0,0,0.18); }
+    #fp-viewer .fv-body.docx .fv-msg { color: #555; padding: 2rem 1rem; }
+    #fv-ask { display: none; flex-shrink: 0; margin: 0 0.5rem max(0.5rem, env(safe-area-inset-bottom)); padding: 0.55rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0 0 8px 8px; color: var(--text); }
+    #fv-ask.open { display: block; }
+    #fv-ask .fva-sel { font-size: 0.74rem; color: var(--muted); border-left: 3px solid var(--green); padding: 0.15rem 0.5rem; margin-bottom: 0.4rem; max-height: 4.5em; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+    #fv-ask textarea { width: 100%; box-sizing: border-box; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 0.4rem 0.55rem; font: inherit; font-size: 0.84rem; outline: none; }
+    #fv-ask textarea:focus { border-color: var(--green); }
+    #fv-ask .fva-row { display: flex; gap: 0.4rem; align-items: center; margin-top: 0.4rem; }
+    #fv-ask .fva-tip { flex: 1; font-size: 0.68rem; color: var(--muted); }
+    #fv-ask .fp-btn { background: var(--bg); color: var(--text); border-color: var(--border); }
+    #fv-ask .fva-go { background: var(--green); color: #fff; border-color: var(--green); font-weight: 600; }
     #fp-viewer .fv-msg { color: #ddd; text-align: center; font-size: 0.88rem; line-height: 1.7; }
     #fp-viewer .fv-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 2.6rem; height: 3.6rem; border: none; border-radius: 8px; background: rgba(255,255,255,0.14); color: #fff; font-size: 1.8rem; cursor: pointer; display: none; }
     #fp-viewer .fv-nav.prev { left: 0.5rem; } #fp-viewer .fv-nav.next { right: 0.5rem; }
@@ -553,6 +578,9 @@
     .ask-q-text { font-size: 0.82rem; color: var(--text2); line-height: 1.5; white-space: pre-wrap; margin-bottom: 0.4rem; }
     .ask-opt-selected { background: var(--bluebg) !important; border: 1px solid var(--blue3); }
     .ask-opt-selected .check { color: var(--blue); }
+    #ask-sheet .check { flex-shrink: 0; min-width: 1.2em; text-align: center; color: var(--muted); }
+    #ask-sheet .ask-custom { width: 100%; box-sizing: border-box; margin-top: 0.35rem; resize: none; font: inherit; font-size: 0.82rem; line-height: 1.5; }
+    #ask-sheet-submit-multi:disabled { opacity: 0.55; cursor: default; }
     .ask-submit-btn:disabled { background: var(--border) !important; color: var(--dim) !important; cursor: not-allowed; }
     .action-sheet-cancel { display: block; width: 100%; margin-top: 0.5rem; padding: 0.65rem; background: var(--surface2); border: none; border-radius: 10px; color: var(--muted); font-size: 0.85rem; cursor: pointer; text-align: center; }
     /* 草稿条目：按钮必须 flex-shrink:0 + 不用 .action-sheet-cancel(width:100%)，
@@ -778,6 +806,26 @@
     .ask-sub { font-size: 0.7rem; color: var(--muted); margin-top: 0.15rem; }
     .ask-x { margin-left: auto; background: none; border: none; color: var(--muted); font-size: 1rem; cursor: pointer; padding: 0.1rem 0.35rem; border-radius: 6px; }
     .ask-x:hover { background: var(--surface2); color: var(--text); }
+    .ask-head > div:first-child { flex: 1; min-width: 0; }
+    .ask-hb { margin-left: 0; font-size: 0.95rem; }
+    #ask-fav-btn.on { color: var(--yellow); }
+    #ask-hist-btn.on { background: var(--surface2); color: var(--text); }
+    .ask-from { font-size: 0.72rem; color: var(--muted); margin: -0.3rem 0 0.6rem; }
+    .ask-from a { color: var(--blue2); cursor: pointer; }
+    .ah-bar { display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.55rem; }
+    .ah-bar .seg { background: var(--bg); border: 1px solid var(--border); color: var(--muted); border-radius: 7px; padding: 0.2rem 0.55rem; font-size: 0.74rem; cursor: pointer; }
+    .ah-bar .seg.on { border-color: var(--green); color: var(--green); font-weight: 600; }
+    .ah-bar input[type=search] { flex: 1 1 100%; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 0.3rem 0.5rem; font: inherit; font-size: 0.78rem; outline: none; }
+    .ah-item { display: flex; gap: 0.4rem; align-items: flex-start; padding: 0.5rem 0.2rem; border-top: 1px solid var(--border); cursor: pointer; }
+    .ah-item:hover { background: var(--surface2); }
+    .ah-main { flex: 1; min-width: 0; }
+    .ah-sel { font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ah-a { font-size: 0.74rem; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .ah-meta { font-size: 0.68rem; color: var(--muted); margin-top: 0.15rem; }
+    .ah-item button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.9rem; padding: 0.1rem 0.25rem; border-radius: 5px; }
+    .ah-item button:hover { background: var(--bg); color: var(--text); }
+    .ah-item button.fav { color: var(--yellow); }
+    .ah-tip { font-size: 0.7rem; color: var(--muted); margin-top: 0.7rem; line-height: 1.6; }
     #ask-body { flex: 1; overflow-y: auto; padding: 0.7rem 0.9rem; font-size: 0.84rem; line-height: 1.7; }
     .ask-quote { border-left: 3px solid var(--green); background: var(--bg); padding: 0.4rem 0.6rem; border-radius: 0 6px 6px 0; color: var(--text2, var(--text)); font-size: 0.78rem; white-space: pre-wrap; word-break: break-word; max-height: 8.5em; overflow-y: auto; margin-bottom: 0.7rem; }
     .ask-q { margin: 0.7rem 0 0.3rem; text-align: right; }
@@ -989,11 +1037,23 @@
   <div id="fp-viewer">
     <div class="fv-head">
       <div class="fv-title"><b id="fv-name"></b><span id="fv-path"></span></div>
+      <button class="fp-btn" id="fv-reload" onclick="fvReload()" title="重新读取文件（AI 改过之后看最新的）" style="display:none">🔄</button>
+      <button class="fp-btn" id="fv-undo" onclick="fvUndo(event)" title="恢复到 AI 改之前的版本" style="display:none">↩ 撤销</button>
+      <button class="fp-btn" id="fv-ai" onclick="fvAiEditOpen()" title="先在文档里选中要改的地方（不选 = 整篇），说怎么改，交给当前任务的 AI 直接改这个 Word" style="display:none;border-color:var(--green);color:#7ee787">✏️ 让 AI 改</button>
       <button class="fp-btn" id="fv-open" title="在浏览器新标签页里打开">↗ 新标签</button>
       <button class="fp-btn" id="fv-dl" title="下载">⬇</button>
       <button class="fp-btn" onclick="fpClosePreview()" title="关闭 (Esc)">✕</button>
     </div>
     <div class="fv-body" id="fv-body"></div>
+    <div id="fv-ask">
+      <div class="fva-sel" id="fva-sel"></div>
+      <textarea id="fva-input" rows="2" placeholder="要怎么改？比如：语气改正式一点 / 把金额改成 50 万 / 这一节后面加一个进度表"></textarea>
+      <div class="fva-row">
+        <span class="fva-tip">改之前 myhi 会自动备份，不满意点「↩ 撤销」</span>
+        <button class="fp-btn" onclick="fvAiEditClose()">取消</button>
+        <button class="fp-btn fva-go" onclick="fvAiEditSend()">交给 AI 改</button>
+      </div>
+    </div>
     <button class="fv-nav prev" id="fv-prev" onclick="fpPreviewStep(-1)" title="上一张 (←)">‹</button>
     <button class="fv-nav next" id="fv-next" onclick="fpPreviewStep(1)" title="下一张 (→)">›</button>
   </div>
@@ -1041,6 +1101,7 @@
       <div class="set-task-hint">这些设置只对当前任务（或它所在的项目）生效，快捷栏里隐藏了的也能从这里打开。</div>
       <div class="set-task-grid">
         <button onclick="closeSettings();openGuardSheet()">🛡 隐私护栏</button>
+        <button onclick="closeSettings();openAskHistory()">💡 问一问历史 / 收藏</button>
         <button onclick="closeSettings();openSecretsSheet()">🔑 密钥</button>
         <button onclick="closeSettings();openFollowUpSheet()">🔄 自动跟进</button>
         <button onclick="closeSettings();showMemory()">🧠 记忆</button>
@@ -1342,6 +1403,7 @@
       <div style="display:flex;align-items:flex-start;gap:0.4rem;padding:0 0.2rem 0.4rem">
         <div id="fedit-path" style="flex:1;min-width:0;font-size:0.68rem;color:var(--muted);word-break:break-all;font-family:'SF Mono',Consolas,monospace" title="文件所在位置"></div>
         <button class="fp-btn" onclick="feditCopyPath(this)" style="flex-shrink:0;font-size:0.66rem;padding:0.15rem 0.45rem" title="复制完整路径">📋 复制路径</button>
+        <button class="fp-btn" onclick="feditCopyAll(this)" style="flex-shrink:0;font-size:0.66rem;padding:0.15rem 0.45rem" title="复制文件的全部内容（含还没保存的修改），直接粘贴使用">📄 复制全部</button>
       </div>
       <div style="flex:1;min-height:0;display:flex;flex-direction:column;gap:0.4rem;padding:0 0.2rem">
         <div id="fedit-loading" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.82rem">加载中...</div>
@@ -1471,7 +1533,9 @@
   </div>
   <div id="ask-panel" role="dialog" aria-label="问一问">
     <div class="ask-head">
-      <div><b>💡 问一问</b><div class="ask-sub">这里的问答不会打扰正在干活的 AI，放心问</div></div>
+      <div><b>💡 问一问</b><div class="ask-sub" id="ask-sub">这里的问答不会打扰正在干活的 AI，放心问</div></div>
+      <button class="ask-x ask-hb" id="ask-fav-btn" onclick="askToggleFav()" title="收藏这段问答（收藏的永久保留）" style="display:none">☆</button>
+      <button class="ask-x ask-hb" id="ask-hist-btn" onclick="askToggleHistory()" title="历史和收藏">🕘</button>
       <button class="ask-x" onclick="closeAsk()" title="关闭 (Esc)">✕</button>
     </div>
     <div id="ask-body"></div>
@@ -2542,6 +2606,7 @@
     function endStream() {
       if (_streamEl && chatArea.contains(_streamEl)) {
         maybeAttachReminderChip(_streamEl, _streamText);
+        attachReadBar(_streamEl);
       }
       _streamEl = null;
       _streamText = '';
@@ -2906,6 +2971,7 @@
           content.innerHTML = renderMarkdown(texts.join('\n\n'));
           el.appendChild(content);
           parent.appendChild(el);
+          attachReadBar(el);
         }
         return;
       }
@@ -3471,6 +3537,7 @@
               _ctxNudgeLevel = 0; _lastCtxTokens = 0; ctxUpdate(0);
             }
             addStatusMessage(msg.message);
+            if (msg.modelReverted && currentSession) { currentSession.modelId = msg.modelReverted.modelId || null; currentModelId = msg.modelReverted.modelId || 'default'; refreshModelChip(); }   // 换的模型用不了，服务端已退回
             if (msg.vision) { chatArea.appendChild(visionEl(msg)); scrollToBottom(); }
             // 同步计划模式状态到按钮
             if (msg.message.includes('进入计划模式')) {
@@ -3566,6 +3633,7 @@
           // 关键：idle 放最后——渲染最终答复的 addAssistantMessage 会把状态置回 'working'，
           // 若在其之前置 idle 会被顶回「执行中」+ 取消按钮不复位。渲染全部完成后再回 idle。
           setWorkState('idle');
+          if (!msg.injectPending) window.fvDocxTurnDone?.();   // 「✏️ 让 AI 改」Word：做完自动重新打开预览
           // 还有插话没被看到：AI 收尾后马上拿它开新一轮，界面别停在空闲
           if (msg.injectPending) { setWorkState('thinking'); showThinking(); }
           // 收尾水位提示：server 在 result 上附带了刚从 transcript 反查的精确水位
@@ -4442,7 +4510,8 @@
         <b>让它读文件</b>：打 <b>@</b> 从本项目逐层浏览、打字搜索；项目外打 <b>@D:</b>、<b>@/</b>、<b>@~/</b> 按路径逐层浏览；选中插路径；或点「文件」面板的 <b>@</b> 引用。<br>
         <b>工具/思考</b>：AI 干活的过程默认折叠，点「🔧 N 个工具调用」展开看命令与输出。<br>
         <b>AI 忙时</b>：想补充或提醒，点输入框右边「⚡ 插话」——不打断，AI 下一步就会看到并调整（气泡上显示「AI 已看到」）；不急的就回车「存草稿」排队，草稿里可排顺序、编辑、合并，开「依次自动发送」后每干完一轮自动发下一条，AI 忙时也能把草稿「⚡ 插入」当前任务。<br>
-        <b>看不懂就问</b>：在聊天里<b>选中</b>看不懂的词或一段话（手机长按选中），点「💡 解释」或「❓ 问一问」，答案在旁边小窗里，可以继续追问；这些问答<b>不会打扰正在干活的 AI</b>，想让它知道就点「👉 告诉 AI」。想直接拿这段内容跟 AI 说事，点「💬 发给 AI」：内容会引用到输入框，接着写要求再发送。<br>
+        <b>看不懂就问</b>：在聊天里<b>选中</b>看不懂的词或一段话（手机长按选中），点「💡 解释」或「❓ 问一问」，答案在旁边小窗里，可以继续追问；这些问答<b>不会打扰正在干活的 AI</b>，想让它知道就点「👉 告诉 AI」。问过的会保留 30 天（每人最多 200 段），点小窗顶上的 🕘 翻历史、☆ 收藏，收藏的永久保留、换设备也看得到。想直接拿这段内容跟 AI 说事，点「💬 发给 AI」：内容会引用到输入框，接着写要求再发送。<br>
+        <b>Word 文档</b>：文件面板里点 .docx 直接预览（手机也能看）。想改哪里，先在预览里选中那段，点「✏️ 让 AI 改」说怎么改，AI 直接改原文件、保留格式；交出去前 myhi 自动备份，改完自动重新打开，不满意点「↩ 撤销」选回任意一版。<br>
         <b>AI 提问 / 交方案</b>：AI 需要你拿主意时会弹出选项，选一个即可，也可「跳过，让 AI 自己决定」；收起后输入框上方「❓ AI 在等你回答」可再打开。<br>
         <b>定位旧消息</b>：电脑上鼠标移到聊天区，右下角 ☰ 可列出你发过的消息点击跳转；看完点底部「↓ 回到底部」一键回来。
         ${sec('顶栏')}
@@ -4546,7 +4615,7 @@
           const kind = e.isDir ? 'd' : isEditableFile(e.name) ? 'e' : previewKind(e.name) ? 'p' : 'f';
           const a = `'${jsq(rel)}','${kind}'`;
           html += `<div class="fp-item" onclick="fpOpen(${a})" oncontextmenu="fpItemMenu(event,${a})" title="${kind === 'f' ? '点击查看可用操作' : '点击打开'}">
-            <span class="fp-icon">${e.isDir ? '📁' : kind === 'e' ? '📝' : kind === 'p' ? ({ img: '🖼', pdf: '📕', video: '🎬', audio: '🎵' })[previewKind(e.name)] : '📄'}</span>
+            <span class="fp-icon">${e.isDir ? '📁' : kind === 'e' ? '📝' : kind === 'p' ? ({ img: '🖼', pdf: '📕', docx: '📘', video: '🎬', audio: '🎵' })[previewKind(e.name)] : '📄'}</span>
             <span class="fp-name">${escHtml(e.name)}</span>
             ${e.isDir ? '' : `<span class="fp-size">${fpFormatSize(e.size)}</span>`}
             <span class="fp-more" onclick="event.stopPropagation();fpItemMenu(event,${a})" title="更多操作">⋯</span>
@@ -4667,6 +4736,7 @@
       const e = (String(name).toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
       if (/^(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/.test(e)) return 'img';
       if (e === 'pdf') return 'pdf';
+      if (e === 'docx') return 'docx';
       if (/^(mp4|webm|ogv|mov|m4v)$/.test(e)) return 'video';
       if (/^(mp3|wav|ogg|oga|m4a|flac|aac|opus)$/.test(e)) return 'audio';
       return null;
@@ -4701,12 +4771,21 @@
     function fvShow() {
       const rel = _fvList[_fvIdx], kind = previewKind(rel), url = fvUrl(rel, true);
       const v = document.getElementById('fp-viewer'), body = document.getElementById('fv-body');
+      const isDocx = kind === 'docx';
+      body.classList.toggle('docx', isDocx);
+      document.getElementById('fv-open').style.display = isDocx ? 'none' : '';   // 浏览器打不开 docx，新标签只会下载
+      document.getElementById('fv-reload').style.display = isDocx ? '' : 'none';
+      document.getElementById('fv-ai').style.display = isDocx && currentSession?.mode === 'agent' && canTakeControl() ? '' : 'none';
+      document.getElementById('fv-undo').style.display = 'none';
+      fvAiEditClose();
+      _fvSel = '';
       v.classList.toggle('multi', _fvList.length > 1);
       document.getElementById('fv-name').textContent = rel.split('/').pop() + (_fvList.length > 1 ? `  (${_fvIdx + 1}/${_fvList.length})` : '');
       document.getElementById('fv-path').textContent = typeof feditAbs === 'function' ? feditAbs(rel) : rel;
       document.getElementById('fv-open').onclick = () => window.open(url, '_blank');
       document.getElementById('fv-dl').onclick = () => fpDownload(rel);
       body.classList.remove('zoomed');
+      if (isDocx) { fvRenderDocx(rel); return; }
       if (kind === 'img') {
         body.innerHTML = `<img src="${escAttr(url)}" alt="">`;
         const img = body.querySelector('img');
@@ -4727,9 +4806,146 @@
       if (_fvList.length < 2) return;
       _fvIdx = (_fvIdx + d + _fvList.length) % _fvList.length; fvShow();
     };
+    // ── Word（.docx）预览 + 「✏️ 让 AI 改」 ──────────────────────────────
+    // 预览：docx-preview（Apache-2.0）+ jszip，第一次打开 Word 才加载（约 170KB），不拖慢平时的页面。
+    // 让 AI 改：不在网页里做所见即所得编辑（转 HTML 再转回去会丢样式）；选中要改的地方 + 说怎么改，
+    // 交给当前任务的 AI 用 python-docx 直接改原文件。交出去之前 myhi 先备份（~/.myhi/file-bak），可一键撤销；
+    // 这一轮做完自动重新打开预览。
+    let _docxLib = null, _fvSel = '', _fvDocxPending = null;
+    function fvLoadScript(src) {
+      return new Promise((ok, fail) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = () => fail(new Error('加载 ' + src + ' 失败')); document.head.appendChild(sc); });
+    }
+    const fvDocxLib = () => (_docxLib ??= (async () => {
+      if (!window.JSZip) await fvLoadScript('/lib/jszip/dist/jszip.min.js');
+      if (!window.docx?.renderAsync) await fvLoadScript('/lib/docx-preview/dist/docx-preview.min.js');
+      return window.docx;
+    })().catch((e) => { _docxLib = null; throw e; }));
+    async function fvRenderDocx(rel) {
+      const body = document.getElementById('fv-body');
+      body.innerHTML = '<div class="fv-msg">正在打开 Word…</div>';
+      try {
+        const [lib, buf] = await Promise.all([fvDocxLib(), fetch(fvUrl(rel, false) + '&_=' + Date.now()).then((r) => {
+          if (!r.ok) throw new Error(r.status === 404 ? '文件不存在（可能已被删除或改名）' : '读取失败（' + r.status + '）');
+          return r.arrayBuffer();
+        })]);
+        if (_fvList[_fvIdx] !== rel) return;   // 等的时候已经切走了
+        body.innerHTML = '';
+        await lib.renderAsync(buf, body, null, { inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, useBase64URL: true });
+        fvFitDocx();
+      } catch (e) {
+        body.innerHTML = `<div class="fv-msg">Word 打不开：${escHtml(e.message || String(e))}<br>可能是文件损坏、加密，或者是旧版 .doc 改了后缀。可以下载后用 Office 打开。</div>`;
+      }
+      fvSyncUndo(rel);
+    }
+    // 页面是固定纸张宽度（A4 ≈ 794px），手机上按屏幕宽度整体缩小
+    function fvFitDocx() {
+      const body = document.getElementById('fv-body'), w = body.querySelector('.docx-wrapper');
+      if (!w) return;
+      w.style.zoom = '';
+      const page = w.querySelector('section.docx');
+      if (!page) return;
+      const z = Math.min(1, (body.clientWidth - 16) / page.offsetWidth);
+      if (z < 0.98) w.style.zoom = z.toFixed(3);
+    }
+    window.addEventListener('resize', () => { if (document.getElementById('fv-body').classList.contains('docx')) fvFitDocx(); });
+    // 记住在文档里选中的文字：手机上点按钮时选区可能已经被收起
+    document.addEventListener('selectionchange', () => {
+      const sel = window.getSelection();
+      const node = sel?.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+      if (!node?.closest?.('#fv-body.docx')) return;
+      const t = sel.toString().trim();
+      if (t) _fvSel = t;
+    });
+    async function fvSyncUndo(rel) {
+      const btn = document.getElementById('fv-undo');
+      try {
+        const d = await (await fetch(`/api/files/${SESSION_ID}/docx-backups?path=${encodeURIComponent(rel)}`)).json();
+        btn.style.display = d.ok && d.backups?.length && canTakeControl() ? '' : 'none';
+      } catch { btn.style.display = 'none'; }
+    }
+    window.fvReload = function() { const rel = _fvList[_fvIdx]; if (rel) fvRenderDocx(rel); };
+    window.fvAiEditOpen = function() {
+      const box = document.getElementById('fv-ask');
+      const sel = _fvSel;
+      document.getElementById('fva-sel').textContent = sel ? '要改的地方：' + (sel.length > 300 ? sel.slice(0, 300) + '…' : sel) : '没有选中文字：要求会针对整篇文档。想只改一处，先在上面选中那段文字再点「✏️ 让 AI 改」';
+      box.classList.add('open');
+      box.dataset.sel = sel;
+      document.getElementById('fva-input').focus();
+    };
+    window.fvAiEditClose = function() { const box = document.getElementById('fv-ask'); box.classList.remove('open'); box.dataset.sel = ''; };
+    document.getElementById('fva-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fvAiEditSend(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fvAiEditClose(); }
+    });
+    window.fvAiEditSend = async function() {
+      const rel = _fvList[_fvIdx];
+      const ask = document.getElementById('fva-input').value.trim();
+      const sel = document.getElementById('fv-ask').dataset.sel || '';
+      if (!rel) return;
+      if (!ask) { document.getElementById('fva-input').focus(); return; }
+      if (currentSession?.mode !== 'agent') return addStatusMessage('只有 AI 任务里可以让 AI 改 Word');
+      if (!canTakeControl()) return addStatusMessage('你是只读账号，不能让 AI 改文件');
+      if (workState !== 'idle') return alert('AI 正在干活，等它这一轮做完再让它改 Word（要改的内容还留在框里）');
+      // 先备份：不指望 AI 自己记得备份
+      try {
+        const d = await (await fetch(`/api/files/${SESSION_ID}/docx-backup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) })).json();
+        if (!d.ok) throw new Error(d.error || '备份失败');
+      } catch (e) { return alert('改之前备份原文件失败，没有交给 AI：' + e.message); }
+      const name = rel.split('/').pop();
+      const prompt = [
+        `请修改当前任务目录里的 Word 文件 \`${rel}\`。`,
+        sel ? `\n【要改的地方（用户在预览里选中的原文）】\n${sel.length > 4000 ? sel.slice(0, 4000) + '…' : sel}` : '\n【范围】用户没有选中具体位置，要求针对整篇文档。',
+        `\n【修改要求】\n${ask}`,
+        '\n【做法要求】',
+        '1. 直接修改这个 .docx 原文件（用 python-docx 按段落 / run / 表格单元格操作，没装就先 pip install python-docx）；保留原有的样式、字体、编号、表格、页眉页脚，只动需要改的部分。不要转成 Markdown / HTML 再转回来，不要另存成新文件。',
+        '2. 选中的原文在文档里可能被拆成多个 run、也可能在表格里：先把相关段落的文字打印出来确认位置，定位不到就说明，不要猜着改别处。',
+        '3. 文字里如果有【类型_N】这样的占位符，那是隐私护栏替换的代号，文件里对应的是真实内容：按上下文定位，不要把占位符写进文件。',
+        '4. myhi 已经在你修改前备份了原文件，用户可以一键撤销，你不用再备份。',
+        '5. 改完用一两句话说明改了哪里；没把握的地方说出来。',
+      ].join('\n');
+      const display = `✏️ 让 AI 改 Word「${name}」${sel ? `（选中：${sel.length > 40 ? sel.slice(0, 40) + '…' : sel}）` : '（整篇）'}：${ask}`;
+      if (!isController) socket.emit('take-control', { sessionId: SESSION_ID });
+      addInputMessage(display);
+      socket.emit('agent:query', { prompt, display });
+      showThinking();
+      _fvDocxPending = rel;
+      document.getElementById('fva-input').value = '';
+      fpClosePreview();
+      addStatusMessage(`已交给 AI 改「${name}」，原文件已备份；改完会自动打开预览`);
+    };
+    // AI 这一轮做完：自动重新打开刚改的 Word
+    window.fvDocxTurnDone = function() {
+      const rel = _fvDocxPending;
+      if (!rel) return;
+      _fvDocxPending = null;
+      fpPreview(rel);
+      addStatusMessage(`「${rel.split('/').pop()}」改完了，已重新打开预览；不满意点「↩ 撤销」`);
+    };
+    // 撤销：列出备份让用户挑（每次交给 AI 前一份；撤销前当前版本也会存一份，所以撤销本身也能撤回）
+    window.fvUndo = async function(ev) {
+      const rel = _fvList[_fvIdx];
+      let list = [];
+      try { list = (await (await fetch(`/api/files/${SESSION_ID}/docx-backups?path=${encodeURIComponent(rel)}`)).json()).backups || []; } catch {}
+      if (!list.length) return alert('没有可以恢复的备份');
+      const fmt = (at) => { const t = new Date(at); return `${t.getMonth() + 1}月${t.getDate()}日 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`; };
+      const restore = async (b) => {
+        try {
+          const d = await (await fetch(`/api/files/${SESSION_ID}/docx-restore`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, at: b.at }) })).json();
+          if (!d.ok) throw new Error(d.error || '恢复失败');
+          addStatusMessage(`「${rel.split('/').pop()}」已恢复到 ${fmt(b.at)} 的版本`);
+          fvRenderDocx(rel);
+        } catch (e) { alert(e.message); }
+      };
+      fpMenu(ev, '恢复到哪个版本？（现在的版本会先备份一份，恢复后还能再换回来）',
+        list.map((b, i) => [`${i === 0 ? '↩ ' : ''}${fmt(b.at)}`, () => restore(b), i === 0 ? '最近一次备份' : `${(b.size / 1024).toFixed(0)} KB`]));
+      document.getElementById('fp-menu-ov').style.zIndex = 96;   // 盖在预览层（95）上面
+      document.getElementById('fp-menu').style.zIndex = 97;
+    };
+
     window.fpClosePreview = function() {
       const v = document.getElementById('fp-viewer');
       v.classList.remove('open');
+      fvAiEditClose();
       document.getElementById('fv-body').innerHTML = '';   // 停掉正在播放的音视频
     };
     document.addEventListener('keydown', (e) => {
@@ -4939,6 +5155,16 @@
       const t = document.getElementById('fedit-path').textContent;
       const done = () => { const o = btn.textContent; btn.textContent = '✓ 已复制'; setTimeout(() => { btn.textContent = o; }, 1200); };
       (navigator.clipboard?.writeText(t) || Promise.reject()).then(done, () => { const x = document.createElement('textarea'); x.value = t; document.body.appendChild(x); x.select(); try { document.execCommand('copy'); done(); } catch {} x.remove(); });
+    };
+    // 复制全部内容：取编辑框里的当前内容（预览模式下也一样，含还没保存的修改）
+    window.feditCopyAll = async function(btn) {
+      const ta = document.getElementById('fedit-ta');
+      const t = ta?.value || '';
+      if (!t) { addStatusMessage('文件还没加载完，或者是空的'); return; }
+      const ok = await copyText(t);
+      const o = btn.dataset.label || (btn.dataset.label = btn.textContent);
+      btn.textContent = ok ? `✓ 已复制 ${t.length} 字` : '复制失败';
+      clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = o; }, 1500);
     };
     async function feditFindByName(name) {
       try {
@@ -5634,7 +5860,7 @@
     // 导致只看到最后一题、其余被顶掉无法回答。改为把本轮所有提问累加进同一弹窗，
     // 多题一次答完；跨重渲染保留已选答案；去重防同一题被 assistant 事件+独立 tool_use 事件各触发一次。
     let _askQuestions = [];
-    let askMultiState = null; // { answers: [{question,label}|null] }，下标与 _askQuestions 对齐
+    let askMultiState = null; // { answers: [{ sel, custom }] }，下标与 _askQuestions 对齐
 
     // 解 \uXXXX / \n / \t 转义：有些网关把 AskUserQuestion input 用 ensure_ascii 序列化下发，
     // 文本里就是字面的反斜杠-u，直接 textContent 会显示成 优化...，这里解回真字符。
@@ -5673,6 +5899,7 @@
             : { ...o, label: _decodeU(o.label || o.value || ''), description: _decodeU(o.description || '') }
         ),
         header: _decodeU(x.header),
+        multiSelect: !!(x.multiSelect ?? x.multi_select ?? x.multiple),
       }));
     }
 
@@ -5685,109 +5912,117 @@
       _postStatus('waiting'); // 通知外层 grid：本格在等你回答
     };
 
+    // 每题统一：选项（multiSelect 时可多选）+「其他，自己写」输入框；没有选项的题只给输入框。
+    // 只有「一道题、单选、有选项」时点选项直接提交（快）；其余都在下面「提交回答」一次交。
+    // askMultiState.answers[i] = { sel: [选中的 label], custom: '自己写的' }
+    const _askOne = () => _askQuestions.length === 1 && !_askQuestions[0].multiSelect && _askQuestions[0].options?.length;
+    function _askAnswerOf(q, a) {
+      if (!a) return '';
+      const custom = (a.custom || '').trim();
+      if (q.multiSelect) return [...a.sel, ...(custom ? [custom] : [])].join(', ');
+      return custom || a.sel[0] || '';
+    }
     function _renderAskSheet() {
       const sheet = document.getElementById('ask-sheet');
       const title = document.getElementById('ask-sheet-title');
       const body = document.getElementById('ask-sheet-body');
-      const inp = document.getElementById('ask-sheet-input');
-      const inputWrap = document.getElementById('ask-sheet-input-wrap');
-      const btnMulti = document.getElementById('ask-sheet-submit-multi');
-      const btnSingle = document.getElementById('ask-sheet-submit-single');
+      document.getElementById('ask-sheet-input-wrap').style.display = 'none';
+      document.getElementById('ask-sheet-submit-single').style.display = 'none';
+      document.getElementById('ask-sheet-submit-multi').style.display = '';
 
       const qList = _askQuestions;
-      const isMulti = qList.length > 1;
+      const many = qList.length > 1;
       if (!askMultiState) askMultiState = { answers: [] };
-      while (askMultiState.answers.length < qList.length) askMultiState.answers.push(null);
+      while (askMultiState.answers.length < qList.length) askMultiState.answers.push({ sel: [], custom: '' });
 
-      title.textContent = (qList[0] && qList[0].header) || (isMulti ? '提问（' + qList.length + ' 题）' : '提问');
-      if (isMulti) {
-        inputWrap.style.display = 'none';
-        btnSingle.style.display = 'none';
-        btnMulti.style.display = '';
-      } else {
-        inputWrap.style.display = '';
-        btnSingle.style.display = '';
-        btnMulti.style.display = 'none';
-      }
-
+      title.textContent = (!many && qList[0]?.header) || (many ? '提问（' + qList.length + ' 题）' : '提问');
       body.innerHTML = '';
       qList.forEach((q, qIdx) => {
-        const qText = q.question || '';
+        const st = askMultiState.answers[qIdx];
         const block = document.createElement('div');
-        block.className = isMulti ? 'ask-q-block' : '';
-        if (isMulti) {
-          const label = document.createElement('div');
-          label.className = 'ask-q-label';
-          label.textContent = 'Q' + (qIdx + 1);
-          block.appendChild(label);
-        }
-        if (qText) {
+        block.className = 'ask-q-block';
+        const label = document.createElement('div');
+        label.className = 'ask-q-label';
+        label.textContent = (many ? 'Q' + (qIdx + 1) : '') + (many && q.header ? ' · ' + q.header : '') + (q.multiSelect ? (many ? ' · ' : '') + '可多选' : '');
+        if (label.textContent) block.appendChild(label);
+        if (q.question) {
           const desc = document.createElement('div');
-          if (isMulti) { desc.className = 'ask-q-text'; desc.textContent = qText; }
-          else { desc.style.cssText = 'padding:0.5rem 0.3rem;font-size:0.82rem;color:var(--text2);line-height:1.5;white-space:pre-wrap'; desc.textContent = qText; }
+          desc.className = 'ask-q-text';
+          desc.textContent = q.question;
           block.appendChild(desc);
         }
-        if (q.options?.length) {
-          q.options.forEach((opt) => {
-            const item = document.createElement('div');
-            item.className = 'action-sheet-item';
-            const label = opt.label || opt.value || String(opt);
-            item.innerHTML = '<div><div>' + escHtml(label) + '</div>' + (opt.description ? '<div class="desc">' + escHtml(opt.description) + '</div>' : '') + '</div><span class="check" style="display:none">✓</span>';
-            if (isMulti && askMultiState.answers[qIdx]?.label === label) {
-              item.classList.add('ask-opt-selected');
-              const c = item.querySelector('.check'); if (c) c.style.display = '';
+        const items = [];
+        const sync = () => items.forEach(({ el, lab }) => {
+          const on = st.sel.includes(lab);
+          el.classList.toggle('ask-opt-selected', on);
+          el.querySelector('.check').textContent = q.multiSelect ? (on ? '☑' : '☐') : (on ? '✓' : '');
+        });
+        (q.options || []).forEach((opt) => {
+          const lab = opt.label || opt.value || String(opt);
+          const el = document.createElement('div');
+          el.className = 'action-sheet-item';
+          el.innerHTML = '<div style="flex:1"><div>' + escHtml(lab) + '</div>' + (opt.description ? '<div class="desc">' + escHtml(opt.description) + '</div>' : '') + '</div><span class="check"></span>';
+          el.onclick = () => {
+            if (q.multiSelect) {
+              st.sel = st.sel.includes(lab) ? st.sel.filter((x) => x !== lab) : [...st.sel, lab];
+            } else {
+              st.sel = [lab]; st.custom = '';
+              if (inp) inp.value = '';
+              if (_askOne()) return submitAskMulti();
             }
-            item.onclick = () => {
-              if (isMulti) {
-                Array.from(block.querySelectorAll('.action-sheet-item')).forEach((el) => {
-                  el.classList.remove('ask-opt-selected');
-                  const c = el.querySelector('.check'); if (c) c.style.display = 'none';
-                });
-                item.classList.add('ask-opt-selected');
-                const c = item.querySelector('.check'); if (c) c.style.display = '';
-                askMultiState.answers[qIdx] = { question: qText, label };
-                refreshAskMultiSubmit();
-              } else {
-                answerAsk({ [qText]: label }, label);
-              }
-            };
-            block.appendChild(item);
-          });
-        }
+            sync(); refreshAskMultiSubmit();
+          };
+          items.push({ el, lab });
+          block.appendChild(el);
+        });
+        sync();
+        // 自己写：没有选项时就是答案；有选项时 = 「其他」（单选里写了就以它为准，多选里和勾的一起交）
+        const inp = document.createElement('textarea');
+        inp.className = 'slash-inp ask-custom';
+        inp.rows = 1;
+        inp.placeholder = !q.options?.length ? '直接写你的回答' : q.multiSelect ? '其他（可选）：上面没有的，自己写' : '都不合适？自己写';
+        inp.value = st.custom || '';
+        inp.oninput = () => {
+          st.custom = inp.value;
+          if (!q.multiSelect && inp.value.trim() && st.sel.length) { st.sel = []; sync(); }
+          inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 120) + 'px';
+          refreshAskMultiSubmit();
+        };
+        inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); submitAskMulti(); } };
+        block.appendChild(inp);
         body.appendChild(block);
       });
 
-      if (isMulti) refreshAskMultiSubmit();
+      refreshAskMultiSubmit();
       document.getElementById('ask-sheet-skip').style.display = _askCtlId ? '' : 'none';
       document.getElementById('ask-sheet-cancel').textContent = _askCtlId ? '稍后回答' : '取消';
       sheet.classList.add('open');
-      if (!isMulti) inp.focus();
+      // 没有选项的单题：直接把光标放进输入框
+      if (!many && !qList[0]?.options?.length) body.querySelector('.ask-custom')?.focus();
     }
 
     function refreshAskMultiSubmit() {
       const btn = document.getElementById('ask-sheet-submit-multi');
       if (!askMultiState) return;
       const n = _askQuestions.length;
-      const remaining = n - askMultiState.answers.slice(0, n).filter(Boolean).length;
+      const remaining = _askQuestions.filter((q, i) => !_askAnswerOf(q, askMultiState.answers[i])).length;
       btn.disabled = remaining > 0;
-      btn.textContent = remaining > 0 ? '还剩 ' + remaining + ' 题未答' : '提交回答';
+      btn.textContent = remaining > 0 ? (n > 1 ? '还剩 ' + remaining + ' 题未答' : _askQuestions[0]?.options?.length ? '选一个或自己写' : '写好回答再提交') : '提交回答';
     }
 
     function _clearAsk() {
       _askQuestions = [];
       askMultiState = null;
-      const inp = document.getElementById('ask-sheet-input');
-      if (inp) inp.value = '';
       document.getElementById('ask-sheet').classList.remove('open');
     }
 
     window.submitAskMulti = function() {
       if (!askMultiState) return;
-      const n = _askQuestions.length;
-      const answers = askMultiState.answers.slice(0, n);
-      if (answers.some((a) => !a)) return;
-      const reply = answers.map((a, i) => 'Q' + (i + 1) + ': ' + a.question + '\nA: ' + a.label).join('\n\n');
-      const map = {}; answers.forEach((a) => { map[a.question] = a.label; });
+      const qs = _askQuestions;
+      const vals = qs.map((q, i) => _askAnswerOf(q, askMultiState.answers[i]));
+      if (vals.some((v) => !v)) return;
+      const reply = qs.length === 1 ? vals[0] : qs.map((q, i) => 'Q' + (i + 1) + ': ' + q.question + '\nA: ' + vals[i]).join('\n\n');
+      const map = {}; qs.forEach((q, i) => { map[q.question] = vals[i]; });
       answerAsk(map, reply);
     };
     // 交互通道下「取消」只是先收起，问题还挂着（输入框上方的提示条可再打开）；旧模式照旧清掉
@@ -5795,12 +6030,7 @@
       if (_askCtlId) { document.getElementById('ask-sheet').classList.remove('open'); renderPendingBar(); return; }
       _clearAsk();
     };
-    window.submitAskReply = function() {
-      const inp = document.getElementById('ask-sheet-input');
-      const text = inp.value.trim();
-      if (!text) return;
-      answerAsk({ [_askQuestions[0]?.question || '']: text }, text);
-    };
+    window.submitAskReply = () => submitAskMulti();
 
     // ── 交互通道（1.3.193）：AI 的提问 / 方案审批由 claude 发起、等 myhi 回答 ──
     //   新 claude：服务端推 agent:interaction（带 id），答案用 agent:respond 交回 claude 正在等待的那个调用，
@@ -5971,6 +6201,142 @@
       _planDigest.text = text || partial || _planDigest.text; _planDigest.err = text ? '' : (error || '没有拿到结果，稍后再试');
       _planDigest.state = 'done'; renderPlanDigest();
     });
+    // ── 长回复：✨ 要点 + 🔊 朗读 ──
+    // 要点走「问一问」那条通道（问一问 / 解释的场景模型），不进当前会话；按回复内容缓存，同一段不重复花钱。
+    // 朗读用浏览器自带的语音合成（不上传、不花钱），按句切块排队，避开 Chrome 长句念到一半停的毛病。
+    const READBAR_MIN = 500;   // 正文超过这么多字才出按钮
+    const DIGEST_Q = '把上面那段回复提炼成要点。';
+    let _digestReq = null;     // { reqId, el }
+    const _digestCache = (() => { try { return JSON.parse(localStorage.getItem('myhi.digest') || '{}'); } catch { return {}; } })();
+    function digestKey(t) { t = t.replace(/\s+/g, '');   // 流式和回放渲染出来的空白略有出入，去掉再算
+      let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + t.length; }
+    function saveDigest(k, text) {
+      _digestCache[k] = { t: text, at: Date.now() };
+      const ks = Object.keys(_digestCache);
+      if (ks.length > 60) ks.sort((a, b) => _digestCache[a].at - _digestCache[b].at).slice(0, ks.length - 60).forEach(x => delete _digestCache[x]);
+      try { localStorage.setItem('myhi.digest', JSON.stringify(_digestCache)); } catch {}
+    }
+    // 给朗读 / 要点用的纯文本：代码块不念（念出来没法听），链接只念「链接」
+    function readableText(contentEl) {
+      const c = contentEl.cloneNode(true);
+      c.querySelectorAll('button').forEach(b => b.remove());   // 页面后加的「复制」等按钮，不算正文
+      c.querySelectorAll('pre').forEach(p => p.replaceWith(document.createTextNode('（这里有一段代码，略过）\n')));
+      c.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+      c.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,tr,div').forEach(b => b.append('\n'));
+      return c.textContent.replace(/https?:\/\/\S+/g, '链接').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    }
+    function attachReadBar(el) {
+      const content = el?.querySelector(':scope > .content');
+      if (!content || el.querySelector(':scope > .read-bar')) return;
+      const plain = readableText(content);
+      if (plain.length < READBAR_MIN) return;
+      const bar = document.createElement('div');
+      bar.className = 'read-bar';
+      bar.innerHTML = '<button class="rb-btn" data-act="digest" title="用「问一问」的模型把这段长回复压成几行要点，不打扰正在干活的 AI">✨ 要点</button>' +
+        '<button class="rb-btn" data-act="speak" title="用浏览器的语音念出这段回复（代码块略过）">🔊 朗读</button>';
+      bar.onclick = (e) => {
+        const b = e.target.closest('.rb-btn'); if (!b) return;
+        if (b.dataset.act === 'digest') toggleDigest(el);
+        else speakToggle(el, b, () => readableText(content));
+      };
+      content.after(bar);
+      // 之前生成过（刷新 / 回放），直接显示
+      const hit = _digestCache[digestKey(plain)];
+      if (hit) renderDigestBox(el, { text: hit.t, state: 'done' });
+    }
+    function renderDigestBox(el, d) {
+      let box = el.querySelector(':scope > .digest-box');
+      if (!box) { box = document.createElement('div'); box.className = 'digest-box'; el.insertBefore(box, el.firstChild); }
+      el._digest = d;
+      const busy = d.state === 'busy';
+      box.innerHTML = `<div class="db-h"><b>✨ 要点</b><span class="db-tip">AI 概括，仅供参考，以下方原文为准</span><span style="flex:1"></span>` +
+        (busy ? '<a data-act="stop">停止</a>' : (d.text ? '<a data-act="speak">🔊 念要点</a>' : '') + '<a data-act="redo">重新生成</a><a data-act="hide">收起</a>') + '</div>' +
+        (d.err ? `<div style="color:var(--red)">没能生成：${escHtml(d.err)}</div>` : '') +
+        `<div class="content">${d.text ? renderMarkdown(d.text) : (busy ? '<span style="color:var(--muted)">AI 正在读…</span>' : '')}</div>`;
+      box.onclick = (e) => {
+        const a = e.target.closest('a[data-act]'); if (!a) return;
+        if (a.dataset.act === 'hide') box.remove();
+        else if (a.dataset.act === 'redo') startDigest(el, true);
+        else if (a.dataset.act === 'stop') { socket.emit('aside:cancel'); _digestReq = null; renderDigestBox(el, { text: d.text, state: 'done', err: d.text ? '' : '已停止' }); }
+        else if (a.dataset.act === 'speak') speakToggle(el, a, () => readableText(box.querySelector('.content')));
+      };
+    }
+    function toggleDigest(el) {
+      const box = el.querySelector(':scope > .digest-box');
+      if (box && el._digest?.state !== 'busy') { box.remove(); return; }   // 再点一次 = 收起
+      if (box) return;
+      startDigest(el, false);
+    }
+    function startDigest(el, force) {
+      const content = el.querySelector(':scope > .content');
+      const plain = readableText(content);
+      const k = digestKey(plain);
+      if (!force && _digestCache[k]) return renderDigestBox(el, { text: _digestCache[k].t, state: 'done' });
+      if (_digestReq && _digestReq.el !== el && chatArea.contains(_digestReq.el)) {
+        renderDigestBox(_digestReq.el, { text: '', state: 'done', err: '被新的「要点」请求顶掉了，可以点重新生成' });
+      }
+      const reqId = 'digest-' + Date.now();
+      _digestReq = { reqId, el, k };
+      renderDigestBox(el, { text: '', state: 'busy' });
+      // 要点要看原文 markdown 里的代码 / 命令原词，所以发 textContent 全量（含代码），由 aside 端截断
+      socket.emit('aside:ask', { reqId, kind: 'digest', context: content.textContent, question: DIGEST_Q, userAsk: '' });
+    }
+    socket.on('aside:delta', ({ reqId, text }) => {
+      if (!_digestReq || reqId !== _digestReq.reqId) return;
+      renderDigestBox(_digestReq.el, { text, state: 'busy' });
+    });
+    socket.on('aside:done', ({ reqId, text, error, partial }) => {
+      if (!_digestReq || reqId !== _digestReq.reqId) return;
+      const { el, k } = _digestReq; _digestReq = null;
+      const t = text || partial || el._digest?.text || '';
+      if (text) saveDigest(k, text);
+      renderDigestBox(el, { text: t, state: 'done', err: text ? '' : (error || '没有拿到结果，稍后再试') });
+    });
+
+    // 朗读：同一时间只念一段；再点同一个按钮 = 停
+    let _speakBtn = null;
+    function speakStopAll() {
+      try { window.speechSynthesis?.cancel(); } catch {}
+      if (_speakBtn) { _speakBtn.textContent = _speakBtn.dataset.label || '🔊 朗读'; _speakBtn.classList.remove('on'); }
+      _speakBtn = null;
+    }
+    function pickZhVoice() {
+      const vs = window.speechSynthesis.getVoices() || [];
+      return vs.find(v => /^zh[-_]CN/i.test(v.lang) && v.localService) || vs.find(v => /^zh[-_]CN/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang)) || null;
+    }
+    function speechChunks(text) {
+      const out = [];
+      for (const para of text.split(/\n+/)) {
+        const s = para.trim(); if (!s) continue;
+        // 按句号 / 问号 / 叹号 / 分号切，太长的再硬切
+        for (const sent of s.match(/[^。！？；!?;]+[。！？；!?;]*/g) || [s]) {
+          let x = sent.trim();
+          while (x.length > 180) { out.push(x.slice(0, 180)); x = x.slice(180); }
+          if (x) out.push(x);
+        }
+      }
+      return out;
+    }
+    function speakToggle(el, btn, getText) {
+      const ss = window.speechSynthesis;
+      if (!ss || typeof SpeechSynthesisUtterance === 'undefined') { addStatusMessage('这个浏览器不支持朗读（可以换 Chrome / Edge / Safari 试试）'); return; }
+      if (_speakBtn === btn) { speakStopAll(); return; }
+      speakStopAll();
+      const chunks = speechChunks(getText());
+      if (!chunks.length) return;
+      const voice = pickZhVoice();
+      const rate = Number(localStorage.getItem('myhi.speakRate')) || 1.1;
+      _speakBtn = btn; btn.dataset.label = btn.dataset.label || btn.textContent; btn.textContent = '⏹ 停止'; btn.classList.add('on');
+      chunks.forEach((c, i) => {
+        const u = new SpeechSynthesisUtterance(c);
+        u.lang = voice?.lang || 'zh-CN'; if (voice) u.voice = voice; u.rate = rate;
+        if (i === chunks.length - 1) u.onend = () => { if (_speakBtn === btn) speakStopAll(); };
+        u.onerror = (e) => { if (_speakBtn === btn && e.error !== 'interrupted' && e.error !== 'canceled') { speakStopAll(); addStatusMessage('朗读出错：' + (e.error || '未知') + '（系统可能没装中文语音）'); } };
+        ss.speak(u);
+      });
+    }
+    window.speechSynthesis?.getVoices();   // 有的浏览器第一次取是空的，先触发加载
+    window.addEventListener('pagehide', speakStopAll);
     // 选中方案（或速览）里的一段 → 「💬 对这段提意见」：以引用格式追加到意见框
     let _planSel = '';
     document.addEventListener('selectionchange', () => {
@@ -8036,7 +8402,9 @@
     const _askTouch = window.matchMedia('(hover: none)');
     if (_askTouch.matches) askInput.placeholder = '继续问…';
     let _askSel = null;        // 当前选区 { text, msgEl }
-    let _askThread = null;     // { selection, context, userAsk, items: [{ q, a, err, done }] }
+    let _askThread = null;     // { id, selection, context, userAsk, saved, fav, sessionId, title, items: [{ q, a, err, done }] }
+    let _askView = 'thread';   // 'thread' 问答 / 'list' 历史列表
+    const askNewThread = (o = {}) => ({ id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10), selection: '', context: '', userAsk: '', items: [], saved: false, fav: false, sessionId: SESSION_ID, ...o });
     let _askReq = null;        // 正在等回答的 reqId
     const askClip = (s, n) => { s = String(s || '').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
@@ -8053,10 +8421,23 @@
       askPop.classList.add('show');
       const pw = askPop.offsetWidth, ph = askPop.offsetHeight;
       if (_askTouch.matches) {
-        // 手机：系统自带的选择菜单在选区上方，工具条放到输入框上方，互不遮挡
+        // 手机：系统自带的选择菜单（复制 / 搜索…）贴着选区弹，在上方放不下时弹到下方，而且永远盖在网页上面。
+        // 把选区上下各留出一个系统菜单 + 选择手柄的高度当「禁区」，工具条在 输入框上方 / 顶栏下方 里挑不撞禁区的那个；
+        // 都撞（选了一大段）就放离选区中心远的那头
+        const r = sel.getRangeAt(0).getBoundingClientRect();
         const ia = document.getElementById('input-area').getBoundingClientRect();
+        const tb = document.getElementById('top-bar')?.getBoundingClientRect();
+        const MENU = 76;   // 系统菜单约 48px + 选择手柄约 28px
+        const lo = r.top - MENU, hi = r.bottom + MENU;
+        const cands = [ia.top - ph - 10, (tb && tb.bottom > 0 ? tb.bottom : 0) + 10];
+        const free = (y) => y + ph <= lo || y >= hi;
+        let top = cands.find(free);
+        if (top === undefined) {
+          const mid = (r.top + r.bottom) / 2;
+          top = Math.abs(cands[0] - mid) >= Math.abs(cands[1] - mid) ? cands[0] : cands[1];
+        }
         askPop.style.left = Math.max(8, (window.innerWidth - pw) / 2) + 'px';
-        askPop.style.top = Math.max(8, ia.top - ph - 10) + 'px';
+        askPop.style.top = Math.max(8, Math.min(window.innerHeight - ph - 8, top)) + 'px';
       } else {
         const r = sel.getRangeAt(0).getBoundingClientRect();
         let top = r.top - ph - 8; if (top < 56) top = r.bottom + 8;
@@ -8089,7 +8470,8 @@
       askHidePop();
       try { window.getSelection().removeAllRanges(); } catch {}
       askCancel();
-      _askThread = { selection: text, context, userAsk, items: [] };
+      _askThread = askNewThread({ selection: text, context, userAsk });
+      _askView = 'thread';
       openAsk();
       if (custom) { renderAsk(); askInput.focus(); }
       else askSend('');
@@ -8130,10 +8512,27 @@
       if (_askThread) _askThread.items.forEach(it => { if (!it.done) { it.done = true; if (!it.a) it.err = '已停止'; } });
     }
 
+    function askSyncHead() {
+      const t = _askThread, list = _askView === 'list';
+      const fb = document.getElementById('ask-fav-btn');
+      fb.style.display = !list && t?.saved ? '' : 'none';
+      fb.textContent = t?.fav ? '⭐' : '☆';
+      fb.classList.toggle('on', !!t?.fav);
+      fb.title = t?.fav ? '已收藏（永久保留），点一下取消' : '收藏这段问答（收藏的永久保留）';
+      document.getElementById('ask-hist-btn').classList.toggle('on', list);
+      document.getElementById('ask-sub').textContent = list ? '自己的问答只有自己看得到；普通的保留 30 天，⭐ 收藏的永久保留' : '这里的问答不会打扰正在干活的 AI，放心问';
+      document.querySelector('#ask-panel .ask-foot').style.display = list ? 'none' : '';
+    }
     function renderAsk() {
+      askSyncHead();
+      if (_askView === 'list') return renderAskList();
       const t = _askThread;
       if (!t) { askBody.innerHTML = ''; return; }
-      let html = `<div class="ask-quote">${escHtml(askClip(t.selection, 600))}</div>`;
+      let html = '';
+      if (t.sessionId && t.sessionId !== SESSION_ID) {
+        html += `<div class="ask-from">来自任务「${escHtml(askClip(t.title || '已删除的任务', 40))}」${t.sessionAlive ? ` · <a onclick="location.href='/terminal/${encodeURIComponent(t.sessionId)}'">去那个任务</a>` : ''}；在这里继续问也可以</div>`;
+      }
+      if (t.selection) html += `<div class="ask-quote">${escHtml(askClip(t.selection, 600))}</div>`;
       t.items.forEach((it, i) => {
         html += `<div class="ask-q"><span>${escHtml(it.q || '解释一下这段是什么意思')}</span></div>`;
         if (it.err && !it.a) html += `<div class="ask-a err">⚠️ ${escHtml(it.err)}</div>`;
@@ -8160,14 +8559,14 @@
       t.items.push(it);
       _askReq = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       it.reqId = _askReq;
-      socket.emit('aside:ask', { reqId: _askReq, selection: t.selection, context: t.context, userAsk: t.userAsk, question: q, history });
+      socket.emit('aside:ask', { reqId: _askReq, threadId: t.id, selection: t.selection, context: t.context, userAsk: t.userAsk, question: q, history });
       renderAsk();
     }
     window.askSendOrStop = function() {
       if (_askReq) { askCancel(); renderAsk(); return; }
       const q = askInput.value.trim();
       if (!q) { askInput.focus(); return; }
-      if (!_askThread) _askThread = { selection: '', context: '', userAsk: '', items: [] };
+      if (!_askThread || _askView === 'list') { _askThread = askNewThread(); _askView = 'thread'; }
       askInput.value = ''; askInput.style.height = '';
       askSend(q);
     };
@@ -8187,11 +8586,12 @@
       if (el) { const atBottom = askBody.scrollHeight - askBody.scrollTop - askBody.clientHeight < 40; el.innerHTML = renderMarkdown(text); if (atBottom) askBody.scrollTop = askBody.scrollHeight; }
       else renderAsk();
     });
-    socket.on('aside:done', ({ reqId, text, error, partial }) => {
+    socket.on('aside:done', ({ reqId, text, error, partial, saved }) => {
       const it = askItemOf(reqId);
       if (_askReq === reqId) _askReq = null;
       if (!it || it.done) { renderAsk(); return; }
       it.done = true;
+      if (saved) _askThread.saved = true;
       if (text) it.a = text;
       else { it.a = partial || it.a; it.err = error || '没有拿到回答，稍后再试'; }
       renderAsk();
@@ -8214,6 +8614,104 @@
     window.askCopyAnswer = function(i) {
       const a = _askThread?.items[i]?.a;
       if (a) navigator.clipboard?.writeText(a).then(() => addStatusMessage('已复制回答'), () => {});
+    };
+
+    // ── 问一问的历史 / 收藏（存在服务端 ~/.myhi/asides/，按人分开；普通 30 天、每人 200 段，⭐ 收藏永久）──
+    const _ah = { filter: 'all', mine: false, q: '', list: null, err: '' };
+    let _ahTimer = null;
+    async function askLoadList() {
+      const qs = new URLSearchParams();
+      if (_ah.filter === 'fav') qs.set('fav', '1');
+      if (_ah.mine) qs.set('session', SESSION_ID);
+      if (_ah.q) qs.set('q', _ah.q);
+      try {
+        const d = await (await fetch('/api/asides?' + qs)).json();
+        if (!d.ok) throw new Error(d.error || '加载失败');
+        _ah.list = d.threads; _ah.err = '';
+      } catch (e) { _ah.list = []; _ah.err = e.message; }
+      if (_askView === 'list') renderAskList();
+    }
+    const askAgo = (ts) => {
+      const d = (Date.now() - ts) / 1000;
+      if (d < 60) return '刚刚'; if (d < 3600) return Math.floor(d / 60) + ' 分钟前'; if (d < 86400) return Math.floor(d / 3600) + ' 小时前';
+      if (d < 86400 * 30) return Math.floor(d / 86400) + ' 天前';
+      const t = new Date(ts); return `${t.getFullYear()}-${t.getMonth() + 1}-${t.getDate()}`;
+    };
+    function renderAskList() {
+      const keepFocus = document.activeElement?.id === 'ah-q';
+      let html = `<div class="ah-bar">
+        <button class="seg${_ah.filter === 'all' ? ' on' : ''}" onclick="askListFilter('all')">全部</button>
+        <button class="seg${_ah.filter === 'fav' ? ' on' : ''}" onclick="askListFilter('fav')">⭐ 收藏</button>
+        <button class="seg${_ah.mine ? ' on' : ''}" onclick="askListMine()" title="只看在当前任务里问的">只看本任务</button>
+        <span style="flex:1"></span>
+        ${_askThread?.items.length ? '<button class="seg" onclick="askBackToThread()">← 回到问答</button>' : ''}
+        <input type="search" id="ah-q" placeholder="搜索选中的内容 / 问题 / 回答" value="${escHtml(_ah.q)}">
+      </div>`;
+      if (_ah.list === null) html += '<div style="color:var(--muted);font-size:0.78rem">加载中…</div>';
+      else if (_ah.err) html += `<div class="ask-a err">⚠️ ${escHtml(_ah.err)}</div>`;
+      else if (!_ah.list.length) html += `<div style="color:var(--muted);font-size:0.78rem;padding:0.6rem 0">${_ah.q ? '没有搜到' : _ah.filter === 'fav' ? '还没有收藏。打开一段问答，点顶上的 ☆ 就能收藏' : '还没有问过。在聊天里选中一段文字，点「💡 解释」或「❓ 问一问」'}</div>`;
+      else html += _ah.list.map(t => `<div class="ah-item" onclick="askOpenThread('${t.id}')">
+          <div class="ah-main">
+            <div class="ah-sel">${escHtml(t.selection || t.q || '（直接提问）')}</div>
+            <div class="ah-a">${t.selection && t.q ? '<b>问：</b>' + escHtml(t.q) + ' ' : ''}${escHtml(t.a.replace(/[#*`>]/g, ''))}</div>
+            <div class="ah-meta">${askAgo(t.updatedAt)}${t.count > 1 ? ` · ${t.count} 轮` : ''}${t.sessionId !== SESSION_ID ? ' · ' + escHtml(askClip(t.title || '已删除的任务', 24)) : ''}</div>
+          </div>
+          <button class="${t.fav ? 'fav' : ''}" onclick="event.stopPropagation();askListFav('${t.id}',${!t.fav})" title="${t.fav ? '取消收藏' : '收藏（永久保留）'}">${t.fav ? '⭐' : '☆'}</button>
+          <button onclick="event.stopPropagation();askListDel('${t.id}')" title="删除">🗑</button>
+        </div>`).join('');
+      html += '<div class="ah-tip">普通问答保留 30 天、每人最多 200 段，超出的自动清掉最旧的；⭐ 收藏的永久保留，只有你手动取消才会删。存在这台 myhi 上，换手机 / 电脑登录同一账号都能看到；迁移任务时收藏会跟着走。</div>';
+      askBody.innerHTML = html;
+      const qi = document.getElementById('ah-q');
+      qi.addEventListener('input', () => { clearTimeout(_ahTimer); _ahTimer = setTimeout(() => { _ah.q = qi.value.trim(); askLoadList(); }, 300); });
+      if (keepFocus) { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }
+    }
+    window.askListFilter = function(f) { _ah.filter = f; _ah.list = null; renderAskList(); askLoadList(); };
+    window.askListMine = function() { _ah.mine = !_ah.mine; _ah.list = null; renderAskList(); askLoadList(); };
+    window.askBackToThread = function() { _askView = 'thread'; renderAsk(); };
+    window.askToggleHistory = function() {
+      if (_askView === 'list') { if (_askThread?.items.length) { _askView = 'thread'; renderAsk(); } return; }
+      _askView = 'list'; _ah.list = null; renderAsk(); askLoadList();
+    };
+    window.openAskHistory = function() {
+      _askView = 'list'; _ah.list = null; openAsk(); renderAsk(); askLoadList();
+    };
+    async function askSetFav(id, fav) {
+      const d = await (await fetch(`/api/asides/${encodeURIComponent(id)}/fav`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fav }) })).json().catch(() => ({ ok: false, error: '网络错误' }));
+      if (!d.ok) { addStatusMessage('⚠️ ' + (d.error || '操作失败')); return false; }
+      return true;
+    }
+    window.askListFav = async function(id, fav) {
+      if (!(await askSetFav(id, fav))) return;
+      if (_askThread?.id === id) _askThread.fav = fav;
+      addStatusMessage(fav ? '已收藏，会一直保留' : '已取消收藏（从现在起再保留 30 天）');
+      askLoadList();
+    };
+    window.askListDel = async function(id) {
+      if (!confirm('删除这段问答？删了就找不回来了。')) return;
+      await fetch(`/api/asides/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+      if (_askThread?.id === id) _askThread = null;
+      askLoadList();
+    };
+    window.askToggleFav = async function() {
+      const t = _askThread;
+      if (!t?.saved) return;
+      if (!(await askSetFav(t.id, !t.fav))) return;
+      t.fav = !t.fav;
+      addStatusMessage(t.fav ? '已收藏，会一直保留（🕘 → ⭐ 收藏 里找）' : '已取消收藏（从现在起再保留 30 天）');
+      askSyncHead();
+    };
+    window.askOpenThread = async function(id) {
+      try {
+        const d = await (await fetch('/api/asides/' + encodeURIComponent(id))).json();
+        if (!d.ok) throw new Error(d.error || '打开失败');
+        const x = d.thread;
+        askCancel();
+        _askThread = { id: x.id, selection: x.selection || '', context: x.context || '', userAsk: x.userAsk || '', saved: true, fav: !!x.fav,
+          sessionId: x.sessionId, title: x.title, sessionAlive: d.sessionAlive,
+          items: (x.items || []).map(i => ({ q: i.q || '', a: i.a || '', err: '', done: true })) };
+        _askView = 'thread';
+        renderAsk();
+      } catch (e) { addStatusMessage('⚠️ ' + e.message); askLoadList(); }
     };
 
     window.analyzeMemory = function() {

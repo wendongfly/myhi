@@ -268,11 +268,25 @@
   const STYLES = ['海报', '朋友圈配图', '电商主图', '横幅 Banner', '扁平插画', '写实摄影', '国潮'];
   const STATUS = { queued: '排队中', generating: '出图中…', waiting: '网关忙，等待重试…', retrying: '重新出图中…', ocr: '文字比对中…', vision: '看图复核中…', passed: '合格', needs_review: '需人工确认', failed: '失败' };
 
-  async function api(path, opt) {
-    const r = await fetch(path, opt);
+  // 连不上（浏览器报 Failed to fetch：myhi 正在重启 / 网络闪断）：查询和删除自动隔 1.5s、3s 重试两次
+  // （删除是幂等的：第一次其实删掉了、只是回应没收到，重试时报「找不到」也算成功）；新建 / 上传不重试，免得重复
+  async function api(path, opt = {}) {
+    const method = String(opt.method || 'GET').toUpperCase();
+    const retryable = method === 'GET' || method === 'DELETE' || opt.idempotent;
+    let r, retried = false;
+    for (let i = 0; ; i++) {
+      try { r = await fetch(path, opt); break; }
+      catch {
+        if (!retryable || i >= 2) throw new Error('连不上 myhi（可能正在重启，或网络断了）。等几秒刷新页面再试');
+        retried = true;
+        await new Promise((ok) => setTimeout(ok, 1500 * (i + 1)));
+      }
+    }
     // 只有真的没登录（401 / 被转到登录页）才跳；以前凡是被重定向过就当成「需要登录」跳走
     if (r.status === 401 || (r.redirected && new URL(r.url).pathname === '/login')) { location.href = '/login'; throw new Error('需要登录'); }
-    return r.json();
+    const d = await r.json().catch(() => ({ ok: false, error: 'myhi 返回了看不懂的内容（HTTP ' + r.status + '），可能刚升级还没重启，刷新页面再试' }));
+    if (retried && (method === 'DELETE' || opt.idempotent) && d && !d.ok && /找不到/.test(d.error || '')) return { ok: true, retried: true };
+    return d;
   }
 
   async function loadConfig() {
@@ -450,7 +464,7 @@
     loadHistory();
   }
   async function histPost(body) {
-    const d = await api('/api/studio/jobs/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch((e) => ({ ok: false, error: e.message }));
+    const d = await api('/api/studio/jobs/delete', { method: 'POST', idempotent: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch((e) => ({ ok: false, error: e.message }));
     if (!d.ok) { alert('删除失败：' + (d.error || '未知错误')); return null; }
     if (d.busy) alert('已删除 ' + d.deleted + ' 条；还有 ' + d.busy + ' 条正在进行，没有删除（先取消再删）');
     return d;
